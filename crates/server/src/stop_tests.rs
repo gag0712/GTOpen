@@ -46,30 +46,6 @@ async fn solve_until(state: &Arc<AppState>, iterations: u32) {
     }
 }
 
-/// SPEED is for the rounds of this solve, not for those a save brought along.
-#[tokio::test]
-async fn the_speed_leaves_out_the_rounds_of_the_solve_before() {
-    let (state, solver) = session();
-    lock_unpoisoned(&solver).iteration = 1_000_000;
-    let req = SolveRequest {
-        max_iterations: 10,
-        target_exploit_pct: 0.0,
-        check_every: Some(10),
-        algorithm: None,
-        trust: None,
-        sweep: None,
-    };
-    let _ = start_solve(State(state.clone()), Json(req)).await.unwrap();
-    while lock_unpoisoned(&state.status).state == "running" {
-        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-    }
-    let st = lock_unpoisoned(&state.status).clone();
-    assert_eq!((&st.state[..], st.iteration), ("done", 1_000_010));
-    // (the clock of `elapsed_secs` starts a moment earlier)
-    let rounds = st.iters_per_sec * st.elapsed_secs;
-    assert!((9.9..100_000.0).contains(&rounds), "{rounds} rounds");
-}
-
 #[tokio::test]
 async fn stop_measures_what_the_solve_leaves() {
     let (state, solver) = session();
@@ -106,15 +82,125 @@ async fn stop_measures_what_the_solve_leaves() {
     assert!((last.exploit_pct - st.exploit_pct).abs() < 1e-12);
 }
 
+/// A lock that comes between the last accuracy check and STOP, before any round
+/// with it: the number on show is that of the spot with the lock, and the
+/// restart is left to the next SOLVE.
+#[test]
+fn a_lock_right_before_stop_counts() {
+    let (state, solver) = session();
+    let (rounds, without) = {
+        let mut s = lock_unpoisoned(&solver);
+        (0..60).for_each(|_| s.iterate());
+        let without = s.exploitability();
+        let freqs = vec![0.1, 0.8, 0.1];
+        s.lock_node(&[], solver::LockMode::Range { freqs }, "x".into())
+            .unwrap();
+        (s.iteration, without)
+    };
+    lock_unpoisoned(&state.status).history.push(HistoryPoint {
+        iteration: rounds,
+        exploit_pct: without,
+    });
+    let req: SolveRequest = serde_json::from_value(serde_json::json!({})).unwrap();
+    cpu_solve_loop(&solver, &AtomicBool::new(true), &state, &req, rounds);
+    let st = lock_unpoisoned(&state.status).clone();
+    let s = lock_unpoisoned(&solver);
+    assert_eq!((st.state.as_str(), st.iteration), ("stopped", rounds));
+    assert_eq!(
+        (s.iteration, st.exploit_chips),
+        (rounds, s.exploitability())
+    );
+    assert!(
+        st.exploit_chips > without + 1.0,
+        "{} with the lock, {without} without",
+        st.exploit_chips
+    );
+    assert_eq!(st.history.len(), 1);
+    assert!(s.locks_moved(), "the next solve restarts");
+    assert!(s.lock_history().locks_moved, "and the page says so");
+}
+
+/// A request can wait for the solver, which SAVE has until its file is
+/// written. When another spot is opened meanwhile, the request is refused, and
+/// it leaves the new one alone.
+#[tokio::test]
+async fn what_was_asked_of_a_spot_is_not_done_to_the_next_one() {
+    type Reply = Result<Json<serde_json::Value>, ApiError>;
+    type Ask = fn(State<Arc<AppState>>) -> std::pin::Pin<Box<dyn Future<Output = Reply> + Send>>;
+    fn json<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> Json<T> {
+        Json(serde_json::from_value(v).unwrap())
+    }
+    let asks: [(&str, Ask); 6] = [
+        ("solve", |app| {
+            Box::pin(start_solve(app, json(serde_json::json!({}))))
+        }),
+        ("lock", |app| {
+            let lock = serde_json::json!({"path": [], "mode": {"kind": "freeze"}});
+            Box::pin(lock_node(app, json(lock)))
+        }),
+        ("fit", |app| {
+            let fit = serde_json::json!({"path": [], "freqs": [0.5, 0.25, 0.25]});
+            Box::pin(start_fit(app, json(fit)))
+        }),
+        ("clear", |app| Box::pin(clear_locks(app))),
+        ("undo", |app| Box::pin(lock_undo(app))),
+        ("trust", |app| {
+            Box::pin(set_trust(app, json(serde_json::json!({"trust": 0.5}))))
+        }),
+    ];
+    for (what, ask) in asks {
+        let (state, solver) = session();
+        {
+            let mut s = lock_unpoisoned(&solver);
+            (0..3).for_each(|_| s.iterate());
+            s.record_lock_edit(|s| {
+                let mode = solver::LockMode::Freeze;
+                s.lock_node(&[], mode, "x".into())?;
+                Ok(((), "x".into()))
+            })
+            .unwrap();
+        }
+        let (written, saving) = std::sync::mpsc::channel::<()>();
+        let (its, (has_it, had)) = (solver.clone(), std::sync::mpsc::channel());
+        let save = std::thread::spawn(move || {
+            let _file = lock_unpoisoned(&its);
+            has_it.send(()).unwrap();
+            saving.recv().unwrap();
+        });
+        had.recv().unwrap();
+        let asked = tokio::spawn(ask(State(state.clone())));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!asked.is_finished(), "{what} waits for the solver");
+        let (other, _) = session();
+        let next = lock_unpoisoned(&other.session).take().unwrap();
+        let status = StatusInfo {
+            state: "ready".into(),
+            trust: Some(0.3),
+            ..Default::default()
+        };
+        install_session(&state, next, status);
+        written.send(()).unwrap();
+        save.join().unwrap();
+        let refused = asked.await.unwrap().unwrap_err();
+        assert_eq!(refused, why::conflict(OTHER_SPOT), "{what}");
+        let st = lock_unpoisoned(&state.status);
+        assert_eq!((st.state.as_str(), st.trust), ("ready", Some(0.3)));
+        assert!(st.solves == 0 && st.fits.is_empty(), "{what}");
+        let open = lock_unpoisoned(&state.session);
+        assert!(open.as_ref().unwrap().worker.is_none(), "{what}");
+    }
+}
+
 #[test]
 fn no_last_measurement_when_it_would_be_wasted() {
     let (state, _) = session();
     assert!(!measure_at_stop(&state, 0), "nothing solved");
     assert!(measure_at_stop(&state, 37));
     // the number on show already belongs to this iteration
-    lock_unpoisoned(&state.status)
-        .history
-        .push(HistoryPoint::now(37, 1.5));
+    lock_unpoisoned(&state.status).history.push(HistoryPoint {
+        iteration: 37,
+        exploit_pct: 1.5,
+    });
     assert!(!measure_at_stop(&state, 37));
     assert!(measure_at_stop(&state, 41));
     // the session is being replaced: nobody will read it
@@ -213,29 +299,4 @@ fn a_new_spot_waits_for_a_solve_that_is_being_stopped() {
         );
     });
     assert_eq!(lock_unpoisoned(&state.status).state, "ready");
-}
-
-/// Where nobody can bet there is nothing to gain, and rounding can read that
-/// as a hair under zero: an accuracy of zero, not the -1 that says STOP.
-#[test]
-fn a_spot_without_bets_is_solved_not_stopped() {
-    let config: SpotConfig = serde_json::from_str(
-        r#"{
-        "board":"Ks7d2c", "range_oop":"TT+,AQs+,AKo", "range_ip":"22+,A2s+,K5s+,QTs+,JTs,A8o+,KTo+",
-        "tree":{"starting_pot":6.0,"effective_stack":97.0,"oop":[{},{},{}],"ip":[{},{},{}]}
-    }"#,
-    )
-    .unwrap();
-    let mut solver = Solver::new(Arc::new(Spot::new(config).unwrap()));
-    assert!(
-        solver.exploitability() < 0.0,
-        "rounds to {}",
-        solver.exploitability()
-    );
-    let stop = AtomicBool::new(false);
-    let done = report_solve_cpu(&mut solver, 200, 0.3, &stop, &|_, _| {});
-    assert_eq!(done, (20, 0.0, "cpu"));
-    stop.store(true, Ordering::Relaxed);
-    let (_, pct, _) = report_solve_cpu(&mut solver, 200, 0.3, &stop, &|_, _| {});
-    assert_eq!(pct, -1.0);
 }

@@ -16,7 +16,9 @@ import { api } from './api.js';
 import { SUIT_GLYPH, cardsHtml } from './cards.js';
 import { RANKS, cardsOf, texOf, TEX } from './textures.js';
 import { positionLabel } from './positions.js';
-import { evMode, moneyText } from './postflop_ev.js';
+import { payoutsText } from './postflop_icm.js';
+import { sideLabel } from './postflop_side_game.js';
+import { evMode } from './postflop_ev.js';
 
 const esc = s => String(s).replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -30,8 +32,9 @@ const boardHtml = b => (b.match(/.{2}/g) || []).map(c =>
   `<span class="suit-${esc(c[1])}">${esc(c[0])}${SUIT_GLYPH[c[1]] || esc(c[1])}</span>`).join('');
 const fmtSize = s => `${+(+s).toFixed(1)}%`;
 const fmtPct = (x, d = 2) => `${(+x).toFixed(d)}%`;
-// Sweep files scale EV by the starting pot to compare gaps against solver
-// accuracy. Undo that scaling for display when chips and payoffs differ.
+/** How the EVs of a sweep are written. The file has them as shares of the
+ *  starting pot, like the solves' accuracy. With payouts or a side game the pot
+ *  is worth something else than its chips, so there they are told in bb. */
 function sweepValues(spot) {
   const mode = evMode(spot);
   const fmt = mode ? (x, d = 2) => `${(x * spot.starting_pot / 100).toFixed(d)} bb` : fmtPct;
@@ -41,16 +44,6 @@ function sweepValues(spot) {
 const near = (a, b) => Math.abs(a - b) < 1e-6;
 /** The size token the server writes into the spot ("33", "12.5"). */
 export const sizeToken = s => String(+(+s).toFixed(3));
-
-/** The sizes typed into the box of a size comparison: {sizes}, smallest first,
- *  or {odd}, a message about a word in it that is no number. SETUP's "e", "a"
- *  and "2.5x" are not sizes to compare, and must not be left out in silence. */
-export function typedSizes(text) {
-  const word = /[^\s,;]*\p{L}[^\s,;]*/u.exec(text)?.[0];
-  if (word) return { sizes: [], odd: `“${word}” is not a percentage. Give the sizes to compare as numbers, in % of the pot` };
-  const sizes = (text.match(/[\d.]+/g) || []).map(Number).filter(x => x > 0).map(x => +x.toFixed(3));
-  return { sizes: [...new Set(sizes)].sort((a, b) => a - b) };
-}
 
 // ---------------------------------------------------------------- color ----
 
@@ -230,7 +223,8 @@ export function initBestSizeView(el, ctx) {
     const bestFixed = sum.fixed.slice().sort((a, b) => a.lost - b.lost)[0];
     if (S.fixed == null || !grid.some(g => near(g, S.fixed))) S.fixed = bestFixed?.size ?? grid[0];
     const cpu = r.flops.filter(f => f.points.some(p => p.engine === 'cpu')).length;
-    const engine = r.flops.length ? (cpu ? ` · ⚠ ${cpu} of ${r.flops.length} flops solved on CPU` : ' · ⚡ GPU') : '';
+    const because = r.cpu_because ? ` (${esc(r.cpu_because)})` : '';
+    const engine = r.flops.length ? (cpu ? ` · ⚠ ${cpu} of ${r.flops.length} flops solved on CPU${because}` : ' · ⚡ GPU') : '';
     const solves = r.flops.reduce((n, f) => n + f.points.length, 0);
     const secs = r.flops.reduce((n, f) => n + f.points.reduce((m, p) => m + (p.seconds || 0), 0), 0);
     const variants = new Map((r.variants || []).map(v => [v.size, v.name]));
@@ -239,10 +233,10 @@ export function initBestSizeView(el, ctx) {
       // the sweep viewer is its own mutually exclusive Reports view, so its
       // title is that view's h1 (CSS: #rep-sweep-viewer h1)
       `<div class="pfl-nodehead"><h1 class="bs-title" title="${esc(r.name)}">${cardsHtml(r.name)}</h1></div>` +
-      `<div class="bs-context">Best size of <b>${esc(sweepDecision(r))}</b> · sizes ${grid.map(fmtSize).join(' / ')} pot · ${ev.mode ? ev.mode.what + ' ' : ''}` +
+      `<div class="bs-context">Best size of <b>${esc(sweepDecision(r))}</b> · sizes ${grid.map(fmtSize).join(' / ')} pot · ${ev.mode ? `EV in ${ev.mode.units} · ` : ''}` +
       `${r.flops.length} flops${r.complete ? '' : ' · PARTIAL RUN'}${r.villain ? ` · vs ${esc(r.villain.name)}` : ''}${r.error ? ` · it failed: ${esc(r.error)}` : ''}</div>` +
       `<details class="rep-settings"><summary>Sweep settings</summary><div class="mono dim bs-settings">` +
-      `pot ${r.spot.starting_pot} · stack ${r.spot.effective_stack} · ${moneyText(r.spot)} · ` +
+      `pot ${r.spot.starting_pot} · stack ${r.spot.effective_stack} · ${payoutsText(r.spot.icm) || `rake ${r.spot.rake_pct}%`} · ${sideLabel(r.spot) && `${sideLabel(r.spot)} · `}` +
       `target ${r.target_pct}% pot per solve · up to ${r.sweep.refine} refinement solves per flop · ` +
       `${solves} solves in ${(secs / 60).toFixed(1)} min${engine}. The rest of the tree uses the report's menu: ` +
       (r.spot.oop || []).map((s, i) => `${['F', 'T', 'R'][i]} ${esc(posName(r, 0))} ${esc(s.bet || '—')} / ${esc(posName(r, 1))} ${esc((r.spot.ip[i] || {}).bet || '—')}`).join(' · ') +
@@ -535,8 +529,9 @@ export function initBrowseBestSize(el, ctx) {
   async function run() {
     const spot = ctx.currentSpot();
     if (!spot) return ctx.toast('build a tree first', true);
-    const { sizes, odd } = typedSizes(el.querySelector('#bsb-sizes').value);
-    if (!sizes.length) return ctx.toast(odd || 'give at least one size, % pot', true);
+    const sizes = (el.querySelector('#bsb-sizes').value.match(/[\d.]+/g) || []).map(Number).filter(x => x > 0);
+    if (!sizes.length) return ctx.toast('give at least one size, % pot', true);
+    const uniq = [...new Set(sizes.map(s => +s.toFixed(3)))].sort((a, b) => a - b);
     spot.board = S.board;
     const name = reportName(spot);
     S.asked = S.key;
@@ -544,12 +539,12 @@ export function initBrowseBestSize(el, ctx) {
     try {
       started = await api.reportsRun({
         name, spot, boards: [S.board],
-        sweep: { player: S.player, sizes, keep_variants: false },
+        sweep: { player: S.player, sizes: uniq, keep_variants: false },
       });
     } catch (e) { S.rep = null; S.error = e.message; render(); return; }
     S.running = true; S.rep = null; S.error = ''; S.status = 'starting…'; S.name = name;
     // the progress bar: every solve the sweep may run, and when each began
-    const grid = sizes.length, total = started?.solves_per_board || grid + 3;
+    const grid = uniq.length, total = started?.solves_per_board || grid + 3;
     const t0 = Date.now();
     let stepIndex = -1, stepT0 = t0;
     S.progress = 0;

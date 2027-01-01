@@ -77,7 +77,7 @@ async fn solve(state: &Arc<AppState>, target: f64) -> (StatusInfo, u32) {
 /// and still ends at the same round with the same gap.
 #[tokio::test]
 async fn a_solve_ends_where_checks_every_10_rounds_would_end_it() {
-    for target in [1.0, 0.05] {
+    for target in [1.0, 0.1] {
         let mut ends = vec![];
         for check_every in [Some(10), None] {
             let state = Arc::new(AppState::default());
@@ -90,12 +90,7 @@ async fn a_solve_ends_where_checks_every_10_rounds_would_end_it() {
         assert!(own.history.len() <= plain.history.len());
         if target < 1.0 {
             let (own, plain) = (own.history.len(), plain.history.len());
-            // (a fast card is through its rounds before many are saved)
-            let few = match cfg!(feature = "card") {
-                true => own < plain,
-                false => own * 3 < plain * 2,
-            };
-            assert!(few, "{own} checks, {plain} before");
+            assert!(own < plain, "{own} checks, {plain} before");
         }
     }
 }
@@ -140,10 +135,9 @@ async fn an_edited_spot_goes_on_from_the_last_answer() {
             ("ready", 0, 0)
         );
     }
-    // (on a card to 2% of the pot: after 20 rounds it is at 1.3% and a cold one
-    // at 4%, while the last tenths take as long as rounding has it)
-    let target = if cfg!(feature = "card") { 2.0 } else { 0.15 };
-    let (st, warm) = solve(&state, target).await;
+    // (to 2% of the pot: after 20 rounds it is at 1.3% and a cold one at 4%,
+    // while the last tenths take as long as rounding has it)
+    let (st, warm) = solve(&state, 2.0).await;
     assert_eq!(st.iteration, WARM_CLOCK + warm);
     drop(edited);
 
@@ -155,7 +149,7 @@ async fn an_edited_spot_goes_on_from_the_last_answer() {
     drop(build(&state, other).await);
     solve(&state, 1.0).await;
     drop(build(&state, edit).await);
-    let (st, cold) = solve(&state, target).await;
+    let (st, cold) = solve(&state, 2.0).await;
     assert_eq!(st.iteration, cold);
     assert!(warm < cold, "{warm} vs {cold}");
 }

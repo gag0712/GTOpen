@@ -19,17 +19,18 @@
 //             a solve with every size in it; `own` the same per kind of hand
 // (kinds, cells and shares as in hand_who.js; the rest in thousandths), or
 // { none: 'one' | 'failed' } where there is nothing to compare, or null where
-// there was no bet to make. This file turns that into what the block shows.
+// there was no bet to make or three players were still in. This file turns
+// that into what the block shows.
 // Pure: `node tools/test_hand_sizes.mjs`.
 
 import { GROUPS, SAME_HAND, storyGroup } from './why.js';
 import { classify } from './classify.js';
 import { cardFromString } from './cards.js';
 import { readKind, whoCell, cellLabel, pairs } from './hand_who.js';
-import { NOISE_BB } from './hand_check.js';
+import { NOISE_BB, counted } from './hand_check.js';
 
 /** The server level whose check compares the river's bet sizes. */
-export const SIZES_LEVEL = 49;
+export const SIZES_LEVEL = 74;
 
 /** Two sizes this close, as a share of the pot, are equally good for a hand:
  *  the river is solved to a small fraction of that, but the ranges come from
@@ -47,8 +48,10 @@ const REST = 0.01;
  *  a line beside the chart, nor a cell a colour. */
 const THIN_KIND = 0.01, THIN_CELL = 0.0005;
 
-/** A river decision with a bet to make that was checked before SIZES_LEVEL. */
-export const lacksSizes = d => d?.street === 2 && d.sizes === undefined && !!d.actions?.some(a => a.kind === 'check');
+/** A river decision with a bet to make that was checked before SIZES_LEVEL.
+ *  (`players`, on a flop three took, is how many are still in: with all three
+ *  there is no comparison, before or after.) */
+export const lacksSizes = d => d?.street === 2 && d.sizes === undefined && (d.players ?? 2) === 2 && !!d.actions?.some(a => a.kind === 'check');
 
 /** Where another action than the one played stands among the sizes: 0 for a
  *  check, else 1 + the row of that bet, or -1 when no row is within 5% of it
@@ -106,6 +109,20 @@ export function sizesOf(d, cards) {
     range: made.every(Number.isFinite) ? made.map(x => ({ gives: most - x, best: most - x < close })) : null,
     chart: chartOf(s, labels, d.board, cards),
   };
+}
+
+/** Said under the block when the loss above it and SIZES price the user's own
+ *  play apart: to have a price at all for a play the solve hardly makes, the
+ *  check has every hand of the range make it half the time (`aside`), and here
+ *  the range picks the hands for it. '' when the two say much the same. */
+export function twoPrices(d, m) {
+  const mine = m?.cols.find(c => c.you);
+  if (!d?.aside || !mine || !Number.isFinite(d.loss)) return '';
+  const lost = counted(d);   // as the verdict and the list have it
+  if (Math.abs(mine.gives - lost) < Math.max(0.1, 0.02 * d.sizes.pot)) return '';
+  const play = mine.to ? 'bet' : 'check', no = x => (x < NOISE_BB ? 'nothing' : `${x.toFixed(1)} bb`);
+  return `Your ${play} has two prices here: it lost ${no(lost)} by the solve and gives up ${no(mine.gives)} in SIZES. ` +
+    `The solve hardly ever ${play}s here, so its price is for a range that does it with any hand. In SIZES your range picks the hands for it, and the other player answers that.`;
 }
 
 /** What the numbers come to, in a few words. */

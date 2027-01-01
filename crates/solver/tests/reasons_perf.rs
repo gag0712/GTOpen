@@ -130,7 +130,8 @@ impl Plain<'_> {
     fn given_up(&self, h: &HandInfo) -> f64 {
         let (spot, p) = (&*self.s.spot, self.plan.player);
         let lost = match &spot.icm {
-            Some(pay) => pay.lose[p][self.node as usize] as f64,
+            // The fork prices a fold by the chips committed at this decision.
+            Some(pay) => pay.given_up(p, spot.tree.nodes[self.node as usize].put),
             None => -spot.tree.nodes[self.node as usize].put[p],
         };
         let ranks = [h.c1 / 4, h.c2 / 4];
@@ -252,7 +253,7 @@ fn check(s: &Solver, path: &[PathStep], base: Option<usize>, target: Option<usiz
         let all = plain.beside(&mine[i]);
         // every holding that can be out there is in it
         let out = theirs.iter().zip(&plain.reach);
-        let out = out.filter(|(o, &r)| r > 1e-9 && o.mask & mine[i].mask == 0);
+        let out = out.filter(|&(o, &r)| r > 1e-9 && o.mask & mine[i].mask == 0);
         assert_eq!(against.len(), out.count(), "{}", hand.combo);
         for a in &against {
             let holding = &theirs[a.hand as usize];

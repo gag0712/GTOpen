@@ -979,28 +979,19 @@ export const MIXES = 0.03;
  *  the other player does (factsText). */
 export function popFoot(agg, hand, verbs) {
   const facts = factsText(agg.kinds, { they: verbs.other || null, you: hand });
-  const text = balanceText(agg.bet, { ...netOf(agg.parts), fold: agg.fold }, hand, verbs);
+  const text = balanceText(agg.bet, netOf(agg.parts), hand, verbs);
   return facts ? `${text} ${facts}` : text;
 }
 
-/** Two actions that earn a hand the same, near enough: a small part of what
- *  the gains and costs come to, and never more than a hundredth of the pot
- *  (`pot`; a raise's gains run to many times that). */
-export const evens = ({ gains, net }, pot = Infinity) => Math.abs(net) <= Math.max(0.01, Math.min(0.06 * gains, 0.01 * pot));
+/** Two actions that earn a hand the same, near enough. */
+export const evens = ({ gains, net }) => Math.abs(net) <= Math.max(0.01, 0.06 * gains);
 
 /** Which of the two earns more. `bet`: how often the hand bets; `verbs.other`:
- *  the other player's name, `verbs.pot`: the pot. A hand that does both earns
- *  the same either way; how often it bets is what balance decides.
- *  `sums.fold`: how often it folds. A hand that always does has no use for
- *  either, so neither is called better. */
+ *  the other player's name. A hand that does both earns the same either way;
+ *  how often it bets is what balance decides. */
 export function balanceText(bet, sums, hand, verbs) {
   const upper = t => t[0].toUpperCase() + t.slice(1);
-  if (sums.fold >= 1 - MIXES) {
-    const [less, more] = sums.net > 0 ? [verbs.doing, verbs.basing] : [verbs.basing, verbs.doing];
-    return `Folding is best, so ${hand} always folds. ${evens(sums, verbs.pot) ? `${upper(verbs.doing)} and ${verbs.basing} are about equally bad.`
-      : `${upper(less)} is less bad than ${more}.`}`;
-  }
-  if (evens(sums, verbs.pot)) {
+  if (evens(sums)) {
     return bet > MIXES && bet < 1 - MIXES
       ? `${upper(verbs.doing)} and ${verbs.basing} earn ${hand} the same, so it does both. ` +
         `Balance sets how often: it ${verbs.does} just often enough that ${verbs.other || 'the other player'} cannot gain by answering differently.`

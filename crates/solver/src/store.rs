@@ -29,17 +29,6 @@ impl<T: Copy + Default> ArenaBuf<T> {
         ArenaBuf { buf, ptr }
     }
 
-    /// Has the system hand out the memory of this new buffer now. Else it does so
-    /// page by page as each is first written, and the writer waits for it.
-    pub fn touch(&mut self) {
-        let page = 4096 / size_of::<T>();
-        for first in self.as_mut_slice().iter_mut().step_by(page) {
-            // SAFETY: an exclusive reference (volatile: it is zero already, so
-            // a plain write could be left out)
-            unsafe { std::ptr::write_volatile(first, T::default()) };
-        }
-    }
-
     /// Shared read-only view of `len` entries at `offset`.
     ///
     /// # Safety
@@ -48,7 +37,7 @@ impl<T: Copy + Default> ArenaBuf<T> {
     #[inline(always)]
     pub unsafe fn read_slice(&self, offset: u64, len: usize) -> &[T] {
         debug_assert!(offset as usize + len <= self.buf.len());
-        std::slice::from_raw_parts(self.ptr.add(offset as usize), len)
+        unsafe { std::slice::from_raw_parts(self.ptr.add(offset as usize), len) }
     }
 
     /// Mutable view of `len` entries at `offset`.
@@ -60,7 +49,7 @@ impl<T: Copy + Default> ArenaBuf<T> {
     #[allow(clippy::mut_from_ref)]
     pub unsafe fn slice(&self, offset: u64, len: usize) -> &mut [T] {
         debug_assert!(offset as usize + len <= self.buf.len());
-        std::slice::from_raw_parts_mut(self.ptr.add(offset as usize), len)
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.add(offset as usize), len) }
     }
 
     /// # Safety
@@ -68,7 +57,7 @@ impl<T: Copy + Default> ArenaBuf<T> {
     #[inline(always)]
     pub unsafe fn read_at(&self, idx: usize) -> T {
         debug_assert!(idx < self.buf.len());
-        *self.ptr.add(idx)
+        unsafe { *self.ptr.add(idx) }
     }
 
     /// # Safety
@@ -76,7 +65,7 @@ impl<T: Copy + Default> ArenaBuf<T> {
     #[inline(always)]
     pub unsafe fn write_at(&self, idx: usize, v: T) {
         debug_assert!(idx < self.buf.len());
-        *self.ptr.add(idx) = v;
+        unsafe { *self.ptr.add(idx) = v };
     }
 
     pub fn len(&self) -> usize {
@@ -206,10 +195,10 @@ impl Store {
         }
     }
 
-    /// Bytes of it that nobody has read or written yet.
+    /// Bytes of it that macOS does not count as used (`sysmem`).
     #[cfg(all(feature = "metal", target_os = "macos"))]
     pub(crate) fn untouched_bytes(&self) -> u64 {
-        use crate::metal::untouched_bytes as of;
+        use crate::sysmem::untouched_bytes as of;
         match self {
             Store::F32(b) => of(b.as_slice()),
             Store::I16 { q, scale } => of(q.as_slice()) + of(scale.as_slice()),
@@ -224,40 +213,37 @@ impl Store {
     /// scale while this call is running. Concurrent reads are sound.
     #[inline]
     pub unsafe fn read_f32(&self, node_idx: u32, offset: u64, len: usize, out: &mut [f32]) {
-        match self {
-            Store::F32(b) => out.copy_from_slice(b.read_slice(offset, len)),
-            Store::I16 { q, scale } => decode_i16(
-                q.read_slice(offset, len),
-                scale.read_at(node_idx as usize),
-                out,
-            ),
-            Store::U16 { q, scale } => decode_u16(
-                q.read_slice(offset, len),
-                scale.read_at(node_idx as usize),
-                out,
-            ),
-        }
-    }
-
-    /// `ArenaBuf::touch` for all that is large in here.
-    pub fn touch(&mut self) {
-        match self {
-            Store::F32(b) => b.touch(),
-            Store::I16 { q, .. } => q.touch(),
-            Store::U16 { q, .. } => q.touch(),
+        unsafe {
+            match self {
+                Store::F32(b) => out.copy_from_slice(b.read_slice(offset, len)),
+                Store::I16 { q, scale } => decode_i16(
+                    q.read_slice(offset, len),
+                    scale.read_at(node_idx as usize),
+                    out,
+                ),
+                Store::U16 { q, scale } => decode_u16(
+                    q.read_slice(offset, len),
+                    scale.read_at(node_idx as usize),
+                    out,
+                ),
+            }
         }
     }
 
     /// The numbers of `from` at `blocks` (node, offset, length), in this new
     /// store: the two may keep them differently.
-    pub fn take_over(&self, from: &Store, blocks: impl ParallelIterator<Item = (u32, u64, usize)>) {
+    pub(crate) fn take_over(
+        &self,
+        from: &Store,
+        blocks: impl ParallelIterator<Item = (u32, u64, usize)>,
+    ) {
         blocks.for_each_init(Vec::new, |numbers, (node, offset, len)| {
             // SAFETY: no two decisions share numbers.
             unsafe {
-                if let Store::I16 { scale, .. } | Store::U16 { scale, .. } = from {
-                    if scale.read_at(node as usize) == 0.0 {
-                        return; // nothing learned here: a new store says the same
-                    }
+                if let Store::I16 { scale, .. } | Store::U16 { scale, .. } = from
+                    && scale.read_at(node as usize) == 0.0
+                {
+                    return; // nothing learned here: a new store says the same
                 }
                 numbers.resize(len, 0.0);
                 from.read_f32(node, offset, len, numbers);
@@ -273,13 +259,13 @@ impl Store {
     #[inline]
     pub unsafe fn write_f32(&self, node_idx: u32, offset: u64, len: usize, src: &[f32]) {
         match self {
-            Store::F32(b) => b.slice(offset, len).copy_from_slice(src),
-            Store::I16 { q, scale } => {
+            Store::F32(b) => unsafe { b.slice(offset, len) }.copy_from_slice(src),
+            Store::I16 { q, scale } => unsafe {
                 scale.write_at(node_idx as usize, encode_i16(src, q.slice(offset, len)))
-            }
-            Store::U16 { q, scale } => {
+            },
+            Store::U16 { q, scale } => unsafe {
                 scale.write_at(node_idx as usize, encode_u16(src, q.slice(offset, len)))
-            }
+            },
         }
     }
 }

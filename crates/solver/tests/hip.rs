@@ -182,8 +182,8 @@ fn what_the_card_cannot_do_is_said() {
     let said = GpuSolver::with_options(&host, &small).err().unwrap();
     assert!(said.contains("compressed"), "{said}");
 
-    // Three players who may hold any two cards, for prizes: the new shared-memory
-    // layout stays under 64 KB so an AMD block now fits it without falling back.
+    // Three players who may hold any two cards, for prizes: nothing needs more
+    // shared memory, and a block of an AMD card has room for it.
     let mut tree = MwTreeConfig::uniform(POT, 100.0, &parse_sizes("75").unwrap(), &[]);
     tree.icm = Some(PostflopIcm {
         payouts: vec![50.0, 30.0, 20.0],
@@ -200,6 +200,5 @@ fn what_the_card_cannot_do_is_said() {
         seats: None,
     })
     .unwrap();
-    MwGpuSolver::new(Arc::new(spot), Algorithm::Dcfr)
-        .expect("three-player any-two ICM now fits inside 64 KB of shared memory");
+    MwGpuSolver::new(Arc::new(spot), Algorithm::Dcfr).unwrap();
 }

@@ -36,7 +36,9 @@ fn main() -> Result<(), String> {
         let mut cfg: PreflopConfig = serde_json::from_str(&text).map_err(|e| e.to_string())?;
         cfg.realization = realization.into();
         // refreshes driven here (the solver reads the interval when it is built)
-        std::env::set_var("PREFLOP_LEAF_REFRESH", u32::MAX.to_string());
+        // SAFETY: the solver's threads read the environment through the standard
+        // library only, which puts reads and writes behind one lock.
+        unsafe { std::env::set_var("PREFLOP_LEAF_REFRESH", u32::MAX.to_string()) };
         let mut s = PreflopSolver::new(cfg, eq.clone())?;
         let t0 = Instant::now();
         let mut leaf_secs = 0f64;

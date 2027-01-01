@@ -229,10 +229,10 @@ pub fn astray(card: &Card) -> Option<u64> {
 pub fn others(card: &Card) -> Option<u64> {
     static LAST: Mutex<Option<(Instant, Option<u64>)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some((when, others)) = *last {
-        if when.elapsed() < Duration::from_secs(1) {
-            return others;
-        }
+    if let Some((when, others)) = *last
+        && when.elapsed() < Duration::from_secs(1)
+    {
+        return others;
     }
     let others = counters(card).and_then(Counters::others);
     *last = Some((Instant::now(), others));

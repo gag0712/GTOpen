@@ -245,16 +245,19 @@ extern "C" __global__ __launch_bounds__(192) void pf_removal_heads_up(
 
 // Every terminal: plain reach product -> each class's own. With `folded_cards`
 // also times what the opponents' cards do to each other (CardsOut::add on the
-// CPU), seat by seat in the same order.
+// CPU), seat by seat in the same order. It goes by the ranges at the terminal, or
+// with 2 by those at the node that `fit_at` names for this terminal and seat:
+// once the seat has folded, where it did.
 // Launch contract: requires blockDim.x == 192.
 extern "C" __global__ __launch_bounds__(192) void pf_removal_scale(
     const u32* __restrict__ terms, int count, int p, int np,
     const u32* __restrict__ reach_src, const float* __restrict__ reach,
     const float* __restrict__ reach_mass, const float* __restrict__ rank_mass,
-    int folded_cards, const u32* __restrict__ val_slot, float* val)
+    int folded_cards, const u32* __restrict__ fit_at,
+    const u32* __restrict__ val_slot, float* val)
 {
-    __shared__ u32 s_block[TAKE][OTHERS];
-    __shared__ float s_mass[TAKE][OTHERS], s_per[TAKE][OTHERS];
+    __shared__ u32 s_block[TAKE][OTHERS], s_fit_block[TAKE][OTHERS];
+    __shared__ float s_mass[TAKE][OTHERS], s_per[TAKE][OTHERS], s_fit_mass[TAKE][OTHERS];
     __shared__ u32 s_slot[TAKE], s_seen[TAKE];
     __shared__ float s_fit[TAKE]; // of the opponents' hands with each other
     const u32 nobody = 1u << 31;
@@ -277,6 +280,12 @@ extern "C" __global__ __launch_bounds__(192) void pf_removal_scale(
         s_mass[t0][k0] = mass;
         s_per[t0][k0] = 1.f / mass;
         if (k0 == 0) s_slot[t0] = val_slot[nd];
+        if (folded_cards) {
+            u32 at = folded_cards == 2 ? fit_at[(first + t0) * np + p] : nd;
+            u32 fit_block = reach_src[(size_t)at * np + q];
+            s_fit_block[t0][k0] = fit_block;
+            s_fit_mass[t0][k0] = reach_mass[fit_block];
+        }
         seen = (block != before ? 1u << k0 : 0u) | (mass > 0.f ? 0u : nobody);
     }
     #pragma unroll
@@ -294,8 +303,9 @@ extern "C" __global__ __launch_bounds__(192) void pf_removal_scale(
         for (u32 k = 0; k < OTHERS; k++) {
             met[k] = 0.f;
             if (t0 >= take || k0 >= NR || (int)k + 1 >= np) continue;
+            float mass = s_fit_mass[t0][k];
             float holds = pf_removal_over(
-                rank_mass[(size_t)s_block[t0][k] * NR + k0], s_mass[t0][k], s_per[t0][k]);
+                rank_mass[(size_t)s_fit_block[t0][k] * NR + k0], mass, 1.f / mass);
             met[k] = held * holds;
             held += holds;
         }

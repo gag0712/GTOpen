@@ -1,10 +1,11 @@
 // A Preflop Lab game where nobody posts a blind and everyone antes: its seats, what the engine is told, and how a
-// loaded game reads back. The form itself is tested in tools/test_preflop_saved.mjs.
+// loaded game reads back. The form itself is tested in tools/test_lab_scenarios.mjs.
 // node tools/test_preflop_no_blinds.mjs
 import assert from 'node:assert/strict';
 import { blindPosts, gameWithoutBlinds, noBlinds, smallBlindBb } from '../web/js/preflop_blinds.js';
-import { scenarioConfig, scenarioGame } from '../web/js/preflop_scenarios.js';
-import { straddleChoices } from '../web/js/preflop_straddle.js';
+import { coldCallConfig } from '../web/js/preflop_cold_calls.js';
+import { limpConfig, sameLimps } from '../web/js/preflop_limps.js';
+import { straddleChoices, straddleConfig } from '../web/js/preflop_straddle.js';
 import { hasOldSeatName, positionsFor, readSeatScenario } from '../web/js/seat_names.js';
 
 // ----- the seats: the button is the last to act, and nobody is a blind -----
@@ -22,17 +23,18 @@ for (let n = 3; n <= 9; n++) {
 assert.throws(() => blindPosts(['SB', 'BB'], { smallBlind: 0, bigBlind: 0 }), /3 or more players/);
 
 // ----- the game -----
-const boot = {
-  players: 6, stack: 99, smallBlind: 0, bigBlind: 0, ante: 1, opens: '3,6', mult: '3', maxRaises: 3,
-  limp: true, limperExtra: '1', allin: false, rakePct: 0, rakeCap: 0,
+const boot = { players: 6, smallBlind: 0, bigBlind: 0, limp: true, coldCalls: 'pick', noColdCall: ['CO'] };
+/** The parts of a game that the blinds decide, as the form puts them together. */
+const gameOf = s => {
+  const seats = positionsFor(s.players, !noBlinds(s));
+  return { positions: seats, posts: blindPosts(seats, s), ...straddleConfig(seats, s), ...limpConfig(seats, s), ...coldCallConfig(seats, s) };
 };
-const cfg = scenarioConfig(boot);
-assert.deepEqual([cfg.posts, cfg.ante, cfg.limp], [[0, 0, 0, 0, 0, 0], 1, false]);
-assert.ok(!cfg.limper_extra && !cfg.utg_straddle && !cfg.straddle, 'nobody limps or straddles');
+const cfg = gameOf(boot);
+assert.deepEqual(cfg, { positions: ['UTG', 'UTG1', 'LJ', 'HJ', 'CO', 'BTN'], posts: [0, 0, 0, 0, 0, 0], limp: false, no_cold_call_seats: [4] });
 assert.ok(noBlinds(boot) && gameWithoutBlinds(cfg));
-// what the greyed boxes hold makes no other game of it; the blinds do
-assert.equal(scenarioGame({ ...boot, limp: false, straddle: 2 }), scenarioGame(boot));
-assert.notEqual(scenarioGame({ ...boot, smallBlind: 0.5, bigBlind: 1 }), scenarioGame(boot));
+// what the greyed boxes hold makes no other game of it
+assert.deepEqual(gameOf({ ...boot, limp: false, straddle: 2 }), cfg);
+assert.ok(sameLimps({ ...boot, limp: false }, boot, cfg.positions));
 // one blind at 0 is no such game: the page says what to do
 for (const half of [{ smallBlind: 0, bigBlind: 1 }, { smallBlind: 0.5, bigBlind: 0 }]) {
   assert.ok(!noBlinds(half));
@@ -43,8 +45,8 @@ assert.deepEqual([smallBlindBb(boot), smallBlindBb({ smallBlind: 2, bigBlind: 5 
 // ----- a game with blinds, and an old scenario that names none, are what they were -----
 const before = { ...boot, smallBlind: 0.5, bigBlind: 1 };
 assert.ok(!noBlinds(before) && !noBlinds({}) && !noBlinds(undefined));
-assert.deepEqual(scenarioConfig(before).posts, [0, 0, 0, 0, 0.5, 1]);
-assert.ok(!gameWithoutBlinds(scenarioConfig(before)) && !gameWithoutBlinds({}) && !gameWithoutBlinds({ posts: [0, 0] }));
+assert.deepEqual([gameOf(before).posts, gameOf(before).limp], [[0, 0, 0, 0, 0.5, 1], true]);
+assert.ok(!gameWithoutBlinds(gameOf(before)) && !gameWithoutBlinds({}) && !gameWithoutBlinds({ posts: [0, 0] }));
 
 // ----- MP is a seat of its own at seven players without blinds, not an older name of LJ -----
 const rows = { ...boot, players: 7, seatStacks: { MP: '80' } };

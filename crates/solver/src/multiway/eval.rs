@@ -979,6 +979,8 @@ pub fn showdown_equity(
 /// same order, so a result is the same to the last bit, but it reads the sums
 /// for four of p's hands at once.
 #[cfg(target_arch = "x86_64")]
+// (the original's edition of Rust does not ask for a block around each of them)
+#[allow(unsafe_op_in_unsafe_fn)]
 mod wide {
     use std::{arch::x86_64::*, mem::offset_of, ops::Range, ptr::from_ref};
 

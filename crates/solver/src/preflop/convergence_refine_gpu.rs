@@ -213,8 +213,7 @@ impl PreflopSolver {
         if self.multiway_equity_model() != "coupled_deck_v1" {
             return Err("compact GPU research requires the canonical coupled model".into());
         }
-        // Terminal tables and learned leaf state are indexed by the original
-        // tree. The compact copy cannot reuse them or the free-type arenas.
+        // What these keep is counted by the nodes of the whole tree, and the copy has nodes of its own.
         if self.icm.is_some()
             || self.has_side_game()
             || self.trust.is_some()
@@ -222,7 +221,10 @@ impl PreflopSolver {
             || self.leaf.is_some()
             || self.leaf3.is_some()
         {
-            return Err("compact GPU refinement does not support payouts, side games, Trust the read or learned leaves".into());
+            return Err(
+                "compact GPU research has no prizes, side games, trust dial or learned flop values"
+                    .into(),
+            );
         }
         let plan = self.research_refinement_plan(path)?;
         let (root, mut reaches) = self.walk(path)?;
@@ -300,18 +302,15 @@ impl PreflopSolver {
             pre_hero_frozen: None,
             hero_backup: None,
             point_locks: locks,
-            // Copied strategies are the starting game of this fresh subtree.
-            point_edits: Default::default(),
-            locks_moved: false,
-            table_locks_moved: false,
+            lock_book: Default::default(),
             realization_note: self.realization_note.clone(),
             multiway: self.multiway.clone(),
-            three_way: self.three_way.clone(),
+            share: Default::default(),
+            three_way: self.three_way,
             icm: None,
             side: None,
             seven_deuce: None,
             stop_flag: self.stop_flag.clone(),
-            ev_waiter: None,
             contextual_cache: Default::default(),
             trust: None,
             pf_free: None,
@@ -352,10 +351,10 @@ impl PreflopSolver {
             }
         }
         for (part, whole) in compact.seat_profiles.iter().zip(&self.seat_profiles) {
-            if let (Some(part), Some(whole)) = (part, whole) {
-                if let (Some(part), Some(whole)) = (&part.response, &whole.response) {
-                    part.usual_prices.go_on_from(&whole.usual_prices);
-                }
+            if let (Some(part), Some(whole)) = (part, whole)
+                && let (Some(part), Some(whole)) = (&part.response, &whole.response)
+            {
+                part.usual_prices.go_on_from(&whole.usual_prices);
             }
         }
         for (local, &node) in original.iter().enumerate() {
@@ -725,7 +724,7 @@ mod tests {
                     .traverse_checkpoint(
                         root,
                         p,
-                        &mut ranges.clone(),
+                        &mut held(&ranges),
                         if gpu.constrained_br(p) { 3 } else { 2 },
                         CheckpointNeeds {
                             br: true,

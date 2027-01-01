@@ -272,10 +272,10 @@ fn run(req: Request) -> Result<Value, String> {
         let arena_mb = seed.arena_mb();
         // All faced amounts lie below production's default adaptive threshold.
         for (node, _) in &paths {
-            if let Some(c) = seed.contextual_input(*node) {
-                if c.to_call >= scenario.cfg.stack * 0.25 {
-                    return Err("study reaches adaptive region; redesign fixture".into());
-                }
+            if let Some(c) = seed.contextual_input(*node)
+                && c.to_call >= scenario.cfg.stack * 0.25
+            {
+                return Err("study reaches adaptive region; redesign fixture".into());
             }
         }
         drop(seed);

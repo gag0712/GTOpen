@@ -2,7 +2,8 @@
 // Its four top numbers are the ones of the cards beside the equity graph, and
 // its equity buckets are the FILTERS tab's, so the test holds them to both.
 import assert from 'node:assert/strict';
-import { rangeStats, bucketShares, compareRows, BUCKETS } from '../web/js/range_compare.js';
+import { rangeStats, bucketShares, compareRows, potWorth, eqrTip, evWorthTip, BUCKETS } from '../web/js/range_compare.js';
+import { evMode, viewMode, prizeMode, sameUnits } from '../web/js/postflop_ev.js';
 import { classify, EQA_LABELS, eqaKey } from '../web/js/classify.js';
 import { Browser } from '../web/js/browse.js';
 import { cardFromString } from '../web/js/cards.js';
@@ -54,73 +55,56 @@ for (const [eq, key] of [[1, 'eqa_90'], [0.9, 'eqa_90'], [0.8999, 'eqa_80'], [0.
   assert.ok(el.innerHTML.includes(`${(s.eq * 100).toFixed(1)}%`), 'the card shows the equity');
   assert.ok(el.innerHTML.includes(`${Math.round(s.eqr * 100)}%`), 'and the EQR');
   assert.ok(el.innerHTML.includes(`>${s.combos.toFixed(1)}<`), 'and the combos');
+  assert.ok(el.innerHTML.includes('(equity × pot)'));
 }
 {
-  // Prize changes can be negative and are not shares of a chip pot.
-  const hands = [[hand(1, -0.12, 0.45, 1)], [hand(1, 0, 0.55, 1)]];
-  const { top } = compareRows(hands, null);
-  assert.deepEqual(top[1].vals, [-0.12, 0]);
-  assert.deepEqual(top[1].fill, [0, 0]);
-  assert.equal(top[1].top, -1);
-  assert.deepEqual(top[3].vals, [null, null]);
-  const el = { classList: { toggle() {} }, innerHTML: '' };
-  const b = {
-    els: { eqStats: el }, view: { pot: 10, players: hands.map(h => ({ hands: h })) }, np: 2,
-    currentSpot: () => ({ icm: { payouts: [50, 50] } }), everyPlayer: () => [0, 1], posLabel: p => ['BB', 'BTN'][p],
-  };
-  Browser.prototype.renderEqStats.call(b);
-  assert.match(el.innerHTML, /ICM EV in big blind equivalents/);
-  assert.match(el.innerHTML, />-0\.12</);
-  assert.match(el.innerHTML, />0\.00</);
-  assert.equal(el.innerHTML.match(/<label>EQR<\/label><div>—/g).length, 2);
-  const acts = [{ kind: 'fold', label: 'Fold' }, { kind: 'call', label: 'Call' }];
-  const qq = { ev: -0.12, evs: [0, -0.12], strategy: [0, 1] };
-  const html = Browser.prototype.handTile.call(b, qq, 40, 42, true, [], acts,
-    false, false, false, false, { mode: 'ev', color: () => null });
-  assert.match(html, /Fold<\/span><span class="hl-ev">0\.00</);
-  assert.match(html, /Call<\/span><span class="hl-ev">-0\.12</);
-  b.player = 1;
-  b.isLive = () => true;
-  b.filterCats = new Set();
-  Browser.prototype.renderComparePanel.call(b, el);
-  assert.match(el.innerHTML, /Fold is 0\.00/);
-  assert.doesNotMatch(el.innerHTML, /its share of the pot/);
-  const btn = v => ({dataset: {v, tip: 'EV in chips'}, classList: el.classList});
-  const ev = btn('ev');
-  b.els.segPlayer = { querySelectorAll: () => [btn('0'), btn('1')] };
-  b.els.segMode = { querySelectorAll: () => [ev] };
-  Browser.prototype.syncSegs.call(b);
-  assert.match(ev.dataset.tip, /Fold is 0\.00/);
-  b.currentSpot = () => ({ side_gains: [[3, -3], [-3, 3]] });
-  Browser.prototype.syncSegs.call(b);
-  assert.match(ev.dataset.tip, /including the side game/);
-  Browser.prototype.renderEqStats.call(b);
-  assert.equal(el.innerHTML.match(/<label>EQR<\/label><div>—/g).length, 2);
-  b.currentSpot = () => ({ icm: { payouts: [100, 0] } });
-  Browser.prototype.renderEqStats.call(b);
-  assert.doesNotMatch(el.innerHTML, /EQR is unavailable/);
-  assert.match(el.innerHTML, /<label>EQR<\/label><div>-3%/);
-  Browser.prototype.syncSegs.call(b);
-  assert.equal(ev.dataset.tip, 'EV in chips');
+  // with tournament payouts the EVs are prize money: EQR and the EV's bar go by
+  // what the pot is worth to each player, not by its chips
+  const view = { pot: 25, worth: [20, 15.5] };
+  assert.deepEqual([potWorth(view, 0), potWorth(view, 1), potWorth({ pot: 25 }, 1)], [20, 15.5, 25]);
+  assert.ok(eqrTip(view).includes('prize money') && !eqrTip({ pot: 25 }).includes('prize'));
+  // a side game's money is no prize money: its own words
+  assert.ok(eqrTip({ ...view, side_game: true }).includes('what winning the pot is worth, the side game included'));
+  assert.ok(!eqrTip({ ...view, side_game: true }).includes('prize'));
+  assert.ok(eqrTip({ ...view, prize: true }).includes('what winning the pot is worth, the 7-2 prize included'));
+  const hands = [[hand(1, 5, 0.5, 1)], [hand(1, 7.75, 0.5, 1)]];
+  const [, ev, , eqr] = compareRows(hands, [0, 1].map(p => potWorth(view, p))).top;
+  near(eqr.vals[0], 0.5, 'EQR of the first');
+  near(eqr.vals[1], 1, 'the second gets all of its share');
+  near(ev.fill[0], 0.25, 'the bar, of what the pot is worth');
+  near(ev.fill[1], 0.5, 'to each of them');
+}
+{
+  // an EV counts from giving up, so it can be below 0: its bar is empty then
+  const { top: [, ev, , eqr] } = compareRows([[hand(1, -0.12, 0.45, 1)], [hand(1, 0, 0.55, 1)]], [10, 10]);
+  assert.deepEqual([ev.vals, ev.fill], [[-0.12, 0], [0, 0]]);
+  near(eqr.vals[0], -0.12 / 4.5, 'EQR below 0');
+}
 
-  // A winner-take-all event with cash KOs still has nonlinear payouts.
-  // Change to a three-player spot without touching the displayed ranges.
-  b.np = 3;
-  b.view.players.push({ hands: [hand(1, 2, 0.1, 1)] });
-  b.everyPlayer = () => [0, 1, 2];
-  b.posLabel = p => ['BB', 'CO', 'BTN'][p];
-  const bounties = { paid: 0.5, seats: [3, 5, 7] };
-  b.currentSpot = () => ({ icm: { payouts: [100], bounties } });
-  Browser.prototype.renderEqStats.call(b);
-  assert.match(el.innerHTML, /each live opponent/);
-  assert.equal(el.innerHTML.match(/<label>EQR<\/label><div>—/g).length, 3);
-  bounties.paid = 0;
-  Browser.prototype.renderEqStats.call(b);
-  assert.doesNotMatch(el.innerHTML, /EQR is unavailable/);
-  b.currentSpot = () => ({ side_gains: [[6, -3, -3], [-3, 6, -3], [-3, -3, 6]] });
-  Browser.prototype.renderComparePanel.call(b, el);
-  assert.match(el.innerHTML, /including the side game/);
-  assert.doesNotMatch(el.innerHTML, /its share of the pot|NaN/);
+// ---- what the EVs of a solve are counted in: the rule of TreeConfig::chip_ev ----
+{
+  const icm = (payouts, bounties) => ({ icm: { payouts, ...(bounties && { bounties }) } });
+  const side = { side_gains: [[3, -3], [-3, 3]] }, seven = { seven_deuce: { gain: 15, pay: 5 } };
+  for (const chips of [undefined, {}, icm([1]), icm([5, 0, 0]), icm([1], { paid: 0, seats: [3, 5] }), icm([1], { paid: 0.5, seats: [0, 0] })]) assert.equal(evMode(chips), null);
+  const prizes = [icm([50, 50]), icm([50, 30, 20], { paid: 0.5, seats: [3, 5] }), icm([1], { paid: 0.5, seats: [3, 5] })];
+  for (const spot of prizes) assert.equal(prizeMode(spot), evMode(spot));
+  assert.deepEqual([side, seven].map(s => [!!evMode(s), prizeMode(s)]), [[true, null], [true, null]]);
+  assert.ok(sameUnits({}, side) && sameUnits(seven, side) && sameUnits(prizes[0], prizes[1]) && !sameUnits({}, prizes[0]) && !sameUnits(prizes[0], seven));
+
+  // a decision says it by its own reply, and the tiles of a hand and the rows of Compare tell it
+  const views = [[{ pot: 10 }, null, /in the same units as the pot/], [{ pot: 10, worth: [8, 8] }, evMode(prizes[0]), /prize money/],
+    [{ pot: 10, worth: [12, 12], side_game: true }, evMode(side), /side game/], [{ pot: 10, worth: [12, 12], prize: true }, evMode(seven), /7-2 prize/]];
+  const acts = [{ kind: 'fold', label: 'Fold' }, { kind: 'call', label: 'Call' }], h = { ev: -0.12, evs: [0, -0.12], strategy: [0, 1] };
+  for (const [view, mode, says] of views) {
+    assert.equal(viewMode(view), mode);
+    for (const val of [null, { mode: 'ev', color: () => null }]) {
+      const html = Browser.prototype.handTile.call({ view }, h, 40, 42, true, [], acts, false, false, false, false, val);
+      assert.match(html, says);
+      if (val) assert.match(html, /Fold<\/span>[^]*>0\.00</);
+      assert.match(html, /Call<\/span>[^]*>-0\.12</);
+    }
+    assert.match(evWorthTip(view), says);
+  }
 }
 
 // ---- the share of a range in each bucket ----
@@ -144,7 +128,7 @@ for (const [eq, key] of [[1, 'eqa_90'], [0.9, 'eqa_90'], [0.8999, 'eqa_80'], [0.
 {
   const a = [hand(3, 2, 0.4, 1), hand(1, 8, 0.95, 1)];
   const b = [hand(2, 6.5, 0.55, 1)];
-  const { top, buckets } = compareRows([a, b], 10);
+  const { top, buckets } = compareRows([a, b], [10, 10]);
   assert.deepEqual(top.map(r => r.key), ['combos', 'ev', 'eq', 'eqr']);
   const [combos, ev, eq, eqr] = top;
   assert.deepEqual(combos.vals, [4, 2]);
@@ -172,7 +156,7 @@ for (const [eq, key] of [[1, 'eqa_90'], [0.9, 'eqa_90'], [0.8999, 'eqa_80'], [0.
 {
   // three players, one of them folded: its column is empty, nothing crashes
   const live = [hand(1, 3, 0.5, 1)];
-  const { top, buckets } = compareRows([live, null, [hand(2, 6, 0.7, 1)]], 9);
+  const { top, buckets } = compareRows([live, null, [hand(2, 6, 0.7, 1)]], [9, 9, 9]);
   assert.deepEqual(top[0].vals, [1, null, 2]);
   assert.deepEqual(top[0].fill, [0.5, 0, 1]);
   assert.equal(top[2].top, 2);
@@ -180,7 +164,7 @@ for (const [eq, key] of [[1, 'eqa_90'], [0.9, 'eqa_90'], [0.8999, 'eqa_80'], [0.
 }
 {
   // no equities at all (a reply without them): the four rows, no buckets
-  const { top, buckets } = compareRows([[hand(1, 2, null)], [hand(1, 3, null)]], 5);
+  const { top, buckets } = compareRows([[hand(1, 2, null)], [hand(1, 3, null)]], [5, 5]);
   assert.deepEqual(top[2].vals, [null, null]);
   assert.equal(top[2].top, -1);
   assert.deepEqual(buckets, []);

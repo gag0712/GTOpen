@@ -1,5 +1,5 @@
 //! Fixed complete-state controls, added after deterministic folds and before CFV compaction.
-#![cfg(feature = "gpu")]
+#![cfg(feature = "card")]
 use std::sync::Arc;
 
 use solver::{

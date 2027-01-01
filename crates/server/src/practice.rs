@@ -21,25 +21,25 @@
 //! The hand lives in the page: every request brings the steps so far. The
 //! solves are only read, never changed.
 
+use std::sync::{LazyLock, Weak};
+
 use solver::{
     cards::{card_mask, cards_to_string, combo_to_string, parse_cards},
     datagen::Rng,
     deal::{Dealt, Stand},
     evaluator::{category_name, evaluate7},
     preflop::deal::PfSpot,
-    query::NodeView,
     reasons::PLAYED,
 };
 
 use super::practice_flops::{Flop, Turn};
 use super::*;
+use solver::query::NodeView;
+const LINE_SHARE: f64 = 0.0015;
+const LINES: usize = 24;
 
 /// Rounds kept, newest last.
 const ROUNDS: usize = 200;
-/// Lines of the game before the flop that are offered: those at least this
-/// share of the hands take, and no more than so many.
-const LINE_SHARE: f64 = 0.0015;
-const LINES: usize = 24;
 
 type Cards = (u8, u8);
 
@@ -53,6 +53,41 @@ pub(crate) fn fresh_rng() -> Rng {
         .unwrap_or(1);
     let n = DEALS.fetch_add(1, Ordering::Relaxed);
     Rng::new(nanos ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+}
+
+/// Names for the solves hands are dealt from, none of them given twice. The
+/// address of a solve would not do: it is free again once the solve is gone,
+/// and the next one often gets it.
+pub(crate) struct SolveNames<T>(Mutex<Named<T>>);
+
+/// The solves that are still there, with their numbers, and the last number.
+type Named<T> = (Vec<(Weak<T>, u64)>, u64);
+
+impl<T> SolveNames<T> {
+    pub(crate) const fn new() -> Self {
+        SolveNames(Mutex::new((Vec::new(), 0)))
+    }
+
+    /// The same name for as long as `solve` is there.
+    pub(crate) fn of(&self, solve: &Arc<T>) -> String {
+        // a page left open knows names from before a restart
+        static STARTED: LazyLock<u128> = LazyLock::new(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis())
+        });
+        let mut named = lock_unpoisoned(&self.0);
+        let (there, last) = &mut *named;
+        // (while a `Weak` is kept, nothing else can be at its address)
+        there.retain(|(solve, _)| solve.strong_count() > 0);
+        let known = there.iter().find(|(s, _)| s.as_ptr() == Arc::as_ptr(solve));
+        let number = known.map_or(*last + 1, |(_, number)| *number);
+        if number > *last {
+            *last = number;
+            there.push((Arc::downgrade(solve), number));
+        }
+        format!("{:x}-{number}", *STARTED)
+    }
 }
 
 pub(crate) fn two_cards(text: &str) -> Result<Cards, String> {
@@ -78,6 +113,16 @@ pub(crate) fn no_card_twice(hands: &[Cards], board: &[u8], dealt: &[u8]) -> Resu
     Ok(())
 }
 
+/// The name of the open solve, which no other solve ever has: a hand, and a
+/// decision Browse shows, belong to it.
+pub(crate) fn solve_name(solver: &Arc<Mutex<Solver>>) -> String {
+    static NAMES: SolveNames<Mutex<Solver>> = SolveNames::new();
+    NAMES.of(solver)
+}
+
+/// What a hand or a drill of a solve that is no longer open is told.
+pub(crate) const MOVED: &str = "Another spot was opened in the meantime.";
+
 /// When GTOpen was started, for names: a page left open knows some from before.
 pub(crate) fn started() -> u128 {
     static STARTED: std::sync::LazyLock<u128> = std::sync::LazyLock::new(|| {
@@ -88,24 +133,11 @@ pub(crate) fn started() -> u128 {
     *STARTED
 }
 
-/// What a hand of a solve that is no longer open is told.
-pub(crate) const MOVED: &str = "Another spot was opened since then.";
-
-pub(crate) fn solve_name(generation: u64) -> String {
-    format!("{:x}-{generation}", started())
+fn named_solve(state: &AppState) -> Result<(Arc<Mutex<Solver>>, String), ApiError> {
+    let (solver, _) = session_solver(state)?;
+    let name = solve_name(&solver);
+    Ok((solver, name))
 }
-
-/// The open postflop solve and a name for it that no other solve ever has: a
-/// hand, and a decision Browse shows, belong to it.
-pub(crate) fn named_solve(state: &AppState) -> Result<(Arc<Mutex<Solver>>, String), ApiError> {
-    let session = lock_unpoisoned(&state.session);
-    let open = session
-        .as_ref()
-        .ok_or_else(|| bad_request("no spot built yet"))?;
-    let name = solve_name(state.opened.load(Ordering::Relaxed));
-    Ok((open.solver.clone(), name))
-}
-
 /// The solve a hand was dealt from: a flop of the round that is played, or the
 /// open one, which has to be at rest. Without a name the open one is meant.
 fn solve_of(state: &AppState, name: Option<String>) -> Result<Flop, ApiError> {
@@ -168,10 +200,10 @@ pub(crate) fn look(
 ) -> Result<Arc<Look>, String> {
     let key = format!("{seat} {path:?}");
     // (one that is open in Browse can be locked and solved on)
-    if !flop.open {
-        if let Some(seen) = lock_unpoisoned(&flop.seen).get(&key) {
-            return Ok(seen.clone());
-        }
+    if !flop.open
+        && let Some(seen) = lock_unpoisoned(&flop.seen).get(&key)
+    {
+        return Ok(seen.clone());
     }
     let worth = s.exploit_view(path, seat)?.hands.into_iter();
     let look = Arc::new(Look {
@@ -189,11 +221,11 @@ pub(crate) fn look(
 fn decision(
     s: &Solver,
     path: &[PathStep],
-    view: &NodeView,
+    view: &solver::query::NodeView,
     evs: Vec<Option<f32>>,
     who: usize,
     want: Cards,
-) -> serde_json::Value {
+) -> Result<serde_json::Value, String> {
     let freqs = hands::range_freqs(view);
     let held = view.players[who]
         .hands
@@ -210,7 +242,7 @@ fn decision(
             over
         })
         .collect();
-    serde_json::json!({
+    Ok(serde_json::json!({
         "street": view.street,
         "board": view.board,
         "pot": view.pot,
@@ -221,9 +253,10 @@ fn decision(
         "evs": evs,
         "eq": held.and_then(|h| h.eq),
         "folds": folds,
+        "prices": s.prices(path)?,
         "ends": ends,
         "path": path,
-    })
+    }))
 }
 
 #[derive(Deserialize)]
@@ -309,7 +342,7 @@ pub(crate) async fn deal(
             "start": s.spot.config.tree.starting_pot,
             "path": d.path,
             "history": view.history,
-            "decision": decision(s, &d.path, view, evs, d.hero, d.cards[d.hero]),
+            "decision": decision(s, &d.path, view, evs, d.hero, d.cards[d.hero])?,
         }))
     })
     .await?;
@@ -373,7 +406,7 @@ pub(crate) async fn act(
             return Ok(serde_json::json!({
                 "path": d.path,
                 "history": view.history,
-                "decision": decision(s, &d.path, view, evs, d.hero, cards[d.hero]),
+                "decision": decision(s, &d.path, view, evs, d.hero, cards[d.hero])?,
             }));
         }
         let walk = s.walk_path(&path)?;
@@ -418,10 +451,10 @@ pub(crate) async fn act(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WhyRequest {
-    solve: String,
-    path: Vec<PathStep>,
-    cards: String,
-    chosen: usize,
+    pub(crate) solve: String,
+    pub(crate) path: Vec<PathStep>,
+    pub(crate) cards: String,
+    pub(crate) chosen: usize,
 }
 
 /// WHY for an answer: the chosen action against every other solved choice.
@@ -464,23 +497,18 @@ pub(crate) async fn preflop(
     Json(req): Json<PfRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (solver, _, status) = pf_session(&state)?;
-    let running_err = || {
-        (
+    let stopped = move || match lock_unpoisoned(&status).state.as_str() {
+        "running" => Err((
             StatusCode::CONFLICT,
             "The Preflop Lab is solving. Practice can deal from it when it has stopped.".into(),
-        )
+        )),
+        _ => Ok(()),
     };
-    if lock_unpoisoned(&status).state == "running" {
-        return Err(running_err());
-    }
+    // (a solve on the processor has the game for a whole round)
+    stopped()?;
     tokio::task::spawn_blocking(move || {
-        if lock_unpoisoned(&status).state == "running" {
-            return Err(running_err());
-        }
         let s = pf_solver_lock(&solver);
-        if lock_unpoisoned(&status).state == "running" {
-            return Err(running_err());
-        }
+        stopped()?;
         if s.iteration == 0 {
             return Err(bad_request(
                 "The game in the Preflop Lab is not solved yet.",
@@ -501,6 +529,8 @@ pub(crate) async fn preflop(
             "seat": d.seat,
             "cards": combo_to_string(d.cards.0, d.cards.1),
             "config": s.cfg,
+            // what taking a pot is worth in the side game, by seat
+            "side_gains": s.cfg.side_game.as_ref().and_then(|g| g.gains(s.cfg.positions.len())),
             "history": view.history,
             "decision": {
                 "street": "pre",
@@ -530,7 +560,9 @@ pub(crate) async fn lines(
         let s = pf_solver_lock(&solver);
         let publication = {
             let st = lock_unpoisoned(&status);
-            st.check_idle(None)?;
+            if st.state == "running" {
+                return Err((StatusCode::CONFLICT, "The Preflop Lab is solving.".into()));
+            }
             st.publication()
         };
         let mut lines = s.flop_lines(LINE_SHARE);
@@ -613,6 +645,41 @@ mod tests {
     }
 
     #[test]
+    fn a_new_solve_never_gets_the_name_of_one_that_is_gone() {
+        let names = SolveNames::new();
+        let mut given = std::collections::HashSet::new();
+        let mut addresses = std::collections::HashSet::new();
+        // until some have stood where one before them did, which is up to the
+        // other tests too
+        let mut again = 0;
+        for i in 0.. {
+            let solve = Arc::new([i; 8]);
+            again += u32::from(!addresses.insert(Arc::as_ptr(&solve)));
+            let name = names.of(&solve);
+            assert_eq!(names.of(&solve), name);
+            assert!(given.insert(name), "{i}");
+            if again == 10 {
+                break;
+            }
+            assert!(i < 1_000_000, "the test shows nothing");
+        }
+    }
+
+    /// A look at the solve before, still under way when the next one opens,
+    /// leaves the open one its name.
+    #[test]
+    fn two_solves_at_a_time_keep_their_names() {
+        let names = SolveNames::new();
+        let [before, open] = [1, 2].map(Arc::new);
+        let given = [&before, &open].map(|s| names.of(s));
+        assert_ne!(given[0], given[1]);
+        assert_eq!([&before, &open].map(|s| names.of(s)), given);
+        drop(before);
+        assert_eq!(names.of(&open), given[1]);
+        assert_eq!(names.0.lock().unwrap().0.len(), 1);
+    }
+
+    #[test]
     fn cards_are_read_as_two() {
         assert!(two_cards("AhKd").is_ok());
         assert!(two_cards("AhAh").is_err());
@@ -656,34 +723,6 @@ mod tests {
         let any = serde_json::from_value(serde_json::json!({})).unwrap();
         let Json(dealt) = deal(State(state.clone()), Json(any)).await.unwrap();
         dealt["solve"].as_str().unwrap().to_string()
-    }
-
-    /// A solve used to be named by its place in memory. The next one often
-    /// stood there, and the hand went on in a spot it was not dealt from.
-    #[tokio::test]
-    async fn a_hand_ends_when_another_spot_is_opened() {
-        let state = Arc::new(AppState::default());
-        let mut names = std::collections::HashSet::new();
-        for i in 0..40 {
-            let board = ["Ks8s4d2c7h", "Qs8s4d2c7h", "Js8s4d2c7h"][i % 3];
-            let name = open_and_deal(&state, board).await;
-            assert!(names.insert(name), "spot {i} has the name of another one");
-        }
-        let act_in = |solve: String| {
-            let hand = serde_json::json!({
-                "solve": solve, "path": [], "hero": 0, "cards": ["AhAs", "QhQd"], "chosen": 0,
-            });
-            act(
-                State(state.clone()),
-                Json(serde_json::from_value(hand).unwrap()),
-            )
-        };
-        let open = open_and_deal(&state, "Ks8s4d2c7h").await;
-        let Json(went_on) = act_in(open.clone()).await.unwrap();
-        assert!(went_on["history"].is_array(), "{went_on}");
-        open_and_deal(&state, "Js8s4d2c7h").await;
-        let (_, words) = act_in(open).await.unwrap_err();
-        assert!(words.contains("Another spot was opened"), "{words}");
     }
 
     /// Browse goes on showing a spot after another window opened a new one: its
@@ -767,6 +806,53 @@ mod tests {
         assert!(err.1.contains("board"), "{}", err.1);
     }
 
+    /// With tournament payouts a dealt decision says what its chips mean in
+    /// prize money, for the pot odds the page shows before the answer.
+    #[tokio::test]
+    async fn a_deal_with_payouts_says_what_chips_are_worth() {
+        for payouts in [Some([60.0, 40.0]), None] {
+            let tree = serde_json::json!({
+                "starting_pot": 20.0, "effective_stack": 20.0,
+                "ip": [{}, {}, {"bet": [{"PotPct": 100.0}]}],
+                "oop": [{}, {}, {"bet": [{"PotPct": 100.0}]}],
+                "icm": payouts.map(|p| serde_json::json!({"payouts": p, "others": [30.0]})),
+            });
+            let config: SpotConfig = serde_json::from_value(serde_json::json!({
+                "board": "Ks8s4d2c9h", "range_oop": "AA,JJ", "range_ip": "QQ,TT", "tree": tree,
+            }))
+            .unwrap();
+            let mut s = Solver::new(Arc::new(Spot::new(config).unwrap()));
+            for _ in 0..5 {
+                s.iterate();
+            }
+            let state = Arc::new(AppState::default());
+            let session = Session {
+                solver: Arc::new(Mutex::new(s)),
+                stop: Arc::new(AtomicBool::new(false)),
+                worker: None,
+                lock_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            };
+            let done = StatusInfo {
+                state: "done".into(),
+                ..Default::default()
+            };
+            install_session(&state, session, done);
+            // the second player faces the bet
+            let at = serde_json::json!({"path": [{"type": "action", "index": 1}]});
+            let at = serde_json::from_value(at).unwrap();
+            let Json(dealt) = deal(State(state), Json(at)).await.unwrap();
+            let d = &dealt["decision"];
+            assert_eq!(d["actions"][1]["kind"], "call", "{d}");
+            if payouts.is_none() {
+                assert!(d["prices"].is_null(), "{d}");
+                continue;
+            }
+            let share = |v: &serde_json::Value| v[0].as_f64().unwrap() / v[1].as_f64().unwrap();
+            assert!(share(&d["prices"]["actions"][1]) > 0.35, "{d}");
+            assert!(share(&d["prices"]["faced"]) > 0.52, "{d}");
+        }
+    }
+
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn preflop_returns_conflict_without_blocking_on_locked_solver() {
@@ -797,7 +883,6 @@ mod tests {
                 status,
                 worker: None,
             },
-            None,
         )
         .await
         .unwrap();

@@ -11,7 +11,7 @@ import { neverSolved } from './live_solve.js';
 const show = (el, yes) => el.classList.toggle('hidden', !yes);
 const pct = n => !Number.isFinite(n) ? '…' : n > 0 && n < 0.01 ? 'under 0.01%' : n.toFixed(2) + '%';
 /** The first server that says how far off a line is before it is solved further. */
-export const LOOK_LEVEL = 75;
+export const LOOK_LEVEL = 80;
 /** Rest at a point this long before that is asked (ms). */
 const REST = 700;
 /** Setup's accuracy for a quick look and for study, % of the pot. */
@@ -113,7 +113,7 @@ export class Subgame {
   }
 
   node(view, path, level, spot) {
-    if (!(level >= 66) || view?.players?.length !== 2) {
+    if (!(level >= LOOK_LEVEL) || view?.players?.length !== 2) {
       this.reset();
       return;
     }

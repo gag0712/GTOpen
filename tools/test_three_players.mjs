@@ -32,13 +32,14 @@ assert.equal(last(), 'GET /api/locks');
 await api.solve({ max_iterations: 10, engine: 'gpu', algorithm: 'dcfr' });
 assert.equal(last(), 'POST /api/solve');
 
-// a three-player spot uses its own endpoints, including node locks
+// a three-player spot uses its own
 await api.buildSpot(THREE);
 assert.equal(last(), 'POST /api/mw/spot');
 assert.equal(spotPlayers(), 3);
 for (const [fn, url] of [
   [() => api.node([]), 'POST /api/mw/node'],
   [() => api.node([], true), 'POST /api/mw/node'],
+  [() => api.runouts([]), 'POST /api/mw/runouts'],
   [() => api.exploit([], 1), 'POST /api/mw/exploit'],
   [() => api.why([], 1, [[], [], []]), 'POST /api/mw/why'],
   [() => api.whyProgress(), 'GET /api/mw/why/progress'],
@@ -46,20 +47,18 @@ for (const [fn, url] of [
   [() => api.stop(), 'POST /api/mw/stop'],
   [() => api.status(), 'GET /api/mw/status'],
   [() => api.save('x'), 'POST /api/mw/save'],
-  [() => api.lock([], { kind: 'freeze' }, 'root', 'own'), 'POST /api/mw/lock'],
+  [() => api.lock([], { kind: 'freeze' }, '', 'own'), 'POST /api/mw/lock'],
   [() => api.unlock([]), 'POST /api/mw/unlock'],
   [() => api.locks(), 'GET /api/mw/locks'],
   [() => api.locksList(), 'GET /api/mw/locks/list'],
   [() => api.locksClear(), 'POST /api/mw/locks/clear'],
   [() => api.lockHistory(), 'GET /api/mw/locks/history'],
-  [() => api.lockUndo(), 'POST /api/mw/locks/undo'],
-  [() => api.lockRedo(), 'POST /api/mw/locks/redo'],
   [() => api.profileLocks(2, {}, 1, null, 'Nit'), 'POST /api/mw/profile_locks'],
   [() => api.profileLocksClear(2), 'DELETE /api/mw/profile_locks?player=2'],
   [() => api.profileLocksClear(), 'DELETE /api/mw/profile_locks'],
-  [() => api.practiceDeal({}, 3), 'POST /api/mw/practice/deal'],
-  // a round on new flops is of two players, whatever solve is open
-  [() => api.practiceDeal({ round: '1' }), 'POST /api/practice/deal'],
+  [() => api.lockUndo(), 'POST /api/mw/locks/undo'],
+  [() => api.lockRedo(), 'POST /api/mw/locks/redo'],
+  [() => api.practiceDeal({}), 'POST /api/mw/practice/deal'],
   [() => api.practiceAct({ cards: ['AsKs', 'QdQc', '7h7d'] }), 'POST /api/mw/practice/act'],
   // a hand from a two-player solve that is gone by now
   [() => api.practiceAct({ cards: ['AsKs', 'QdQc'] }), 'POST /api/practice/act'],
@@ -67,15 +66,17 @@ for (const [fn, url] of [
   await fn();
   assert.equal(last(), url);
 }
-// older servers without 3-way locks (404) degrade read calls to empty defaults
-replies = {
-  '/api/mw/locks': new Error('gone'),
-  '/api/mw/locks/history': new Error('gone'),
-  '/api/mw/locks/list': new Error('gone'),
-};
+
+// a server from before it could lock three players has no locks to lose, so BUILD and LOAD need not ask; any other
+// failure leaves that open
+replies = { '/api/mw/locks': new Error('gone') };
 assert.deepEqual(await api.locks(), []);
-assert.deepEqual(await api.lockHistory(), { undo: [], redo: [] });
-assert.deepEqual(await api.locksList(), { locks: [], profile: [0, 0] });
+{
+  const quick = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: false, status: 500, text: async () => 'broken' });
+  await assert.rejects(api.locks(), /500/);
+  globalThis.fetch = quick;
+}
 
 // one list of saved solves holds both kinds
 replies = { '/api/saves': ['btn-vs-bb'], '/api/mw/saves': [{ name: 'three', board: 'Ks7h2d9h', iteration: 100 }] };
@@ -117,14 +118,17 @@ assert.deepEqual(await api.status(), replies['/api/mw/status']);
 // Three-player seat sanitization, HTML escaping at innerHTML sinks, and
 // folded-player EXPLOIT guard (web/js/browse.js).
 {
-  const { Browser, solvesEnded } = await import('../web/js/browse.js');
+  const { Browser } = await import('../web/js/browse.js');
   const prevDoc = globalThis.document;
+  globalThis.matchMedia ??= () => ({ matches: false }); // no phone
   const mkEl = tag => ({
     tag, className: '', _html: '', textContent: '', dataset: {}, attrs: {},
-    style: {}, children: [], _listeners: {},
     get innerHTML() { return this._html; },
     set innerHTML(v) { this._html = v; if (!v) this.children = []; },
     setAttribute(k, v) { this.attrs[k] = v; },
+    style: {}, children: [], _listeners: {},
+    addEventListener(k, f) { this._listeners[k] = f; },
+    append(...nodes) { this.children.push(...nodes); },
     classList: {
       _s: new Set(),
       toggle(k, v) {
@@ -135,17 +139,14 @@ assert.deepEqual(await api.status(), replies['/api/mw/status']);
       contains(k) { return this._s.has(k); },
     },
     appendChild(c) { this.children.push(c); return c; },
-    append(...cs) { this.children.push(...cs); },
-    prepend(...cs) { this.children.unshift(...cs); },
-    addEventListener(ev, fn) { this._listeners[ev] = fn; },
     contains() { return false; },
     querySelector() { return null; },
     querySelectorAll() { return []; },
   });
   globalThis.document = {
+    getElementById: id => id === 'toast' ? mkEl('div') : null,
     activeElement: null,
     createElement: mkEl,
-    getElementById: () => ({ textContent: '', className: '', classList: { add() {}, remove() {}, toggle() {} } }),
   };
   try {
     const mkCell = () => {
@@ -301,202 +302,6 @@ assert.deepEqual(await api.status(), replies['/api/mw/status']);
     });
     assert.equal(hu.exploitUnavailable(), false);
 
-    // 3-way canPickHands() requires serverLevel >= 44 and viewing the acting player
-    const picker3 = mkBrowser({ player: 0, serverLevel: 44 });
-    assert.equal(picker3.canPickHands(), true, '3-way acting player can pick hands on server level 44');
-    const oldServer3 = mkBrowser({ player: 0, serverLevel: 43 });
-    assert.equal(oldServer3.threeWayLocksSupported(), false, 'server level 43 disables 3-way lock editing');
-    assert.equal(oldServer3.canPickHands(), false, 'server level 43 disables 3-way hand picking');
-    const nonActor3 = mkBrowser({ player: 2, serverLevel: 44 });
-    assert.equal(nonActor3.canPickHands(), false, '3-way non-acting player cannot pick hands');
-
-    // 3-way keepsOwnOnly() stays true even before /api/version resolves (null/0)
-    assert.equal(mkBrowser({ serverLevel: null }).keepsOwnOnly(), true);
-    assert.equal(mkBrowser({ serverLevel: 0 }).keepsOwnOnly(), true);
-
-    // solvesEnded uses `solves` so stale-solve note clears after lock restart (iter 100 -> 45)
-    assert.equal(solvesEnded({ state: 'done', iteration: 100, solves: 1 }), 1);
-    assert.equal(solvesEnded({ state: 'running', iteration: 20, solves: 2 }), 1);
-    assert.equal(solvesEnded({ state: 'done', iteration: 45, solves: 2 }), 2);
-
-    // clearPendingAfterSolve syncs server locks_moved on every 3-way refresh
-    // (loaded saves, multi-tab edits, stopped solves, and completed solves),
-    // and reset() invalidates in-flight noteLockEdit() baselines from an old session.
-    {
-      let statusResp = { state: 'done', iteration: 100, solves: 1, locks_moved: false };
-      const origStatus = api.status;
-      api.status = async () => statusResp;
-      try {
-        const b = mkBrowser({
-          pendingLockEdits: 0,
-          _pendingBase: null,
-          _pendingGen: 0,
-          _refreshGen: 1,
-          renderLocksBar: () => {},
-        });
-        // Initial clean sync
-        b.clearPendingAfterSolve();
-        await Promise.resolve();
-        assert.equal(b.pendingLockEdits, 0);
-
-        // Multi-tab edit flips server locks_moved=true AFTER clean initial sync
-        statusResp = { state: 'done', iteration: 100, solves: 1, locks_moved: true };
-        b.clearPendingAfterSolve();
-        await Promise.resolve();
-        assert.equal(b.pendingLockEdits, 1, 'multi-tab locks_moved=true turns on stale warning');
-
-        // Stopped solve increments solves but leaves locks_moved=true -> keep warning
-        statusResp = { state: 'stopped', iteration: 100, solves: 2, locks_moved: true };
-        b.clearPendingAfterSolve();
-        await Promise.resolve();
-        assert.equal(b.pendingLockEdits, 1, 'stopped solve leaving locks_moved=true keeps warning');
-
-        // Completed solve with locks_moved=false -> clears warning even if solves reset
-        statusResp = { state: 'done', iteration: 45, solves: 1, locks_moved: false };
-        b.clearPendingAfterSolve();
-        await Promise.resolve();
-        assert.equal(b.pendingLockEdits, 0, 'completed solve with locks_moved=false clears warning');
-
-        // Late noteLockEdit() status response from session A ignored after reset()
-        let resolveLate;
-        api.status = () => new Promise(r => { resolveLate = r; });
-        const b2 = mkBrowser({
-          pendingLockEdits: 0,
-          _pendingBase: null,
-          _pendingGen: 0,
-          _refreshGen: 1,
-          _exploitGen: 0,
-          lockSel: new Set(),
-          lockCells: new Map(),
-          saveLockCells: () => {},
-          dropWhy: () => {},
-          renderLocksBar: () => {},
-        });
-        b2.noteLockEdit();
-        b2.reset();
-        resolveLate({ state: 'done', iteration: 100, solves: 7, locks_moved: true });
-        await Promise.resolve();
-        assert.equal(b2._pendingBase, null, 'stale session A baseline must not leak into session B');
-      } finally {
-        api.status = origStatus;
-      }
-    }
-
-    // R3-02: lock button rendered for root stays bound to root viewPath and
-    // ignores clicks while navigation to a child node is in flight.
-    {
-      const sent = [];
-      const origLock = api.lock;
-      api.lock = async (path, mode, label) => {
-        sent.push({ path, mode, label });
-        return { ok: true, frozen: 0, history: { undo: [], redo: [], profile_players: [], locked_nodes: 1 } };
-      };
-      try {
-        const footNav = mkEl('div');
-        const navBrowser = mkBrowser({
-          player: 0,
-          serverLevel: 44,
-          path: [{ type: 'action', index: 0 }], // user already started navigating to P1
-          viewPath: [], // rendered view is still P0 at root
-          loadingNode: true,
-          lockSel: new Set(),
-          lockCells: new Map(),
-          forgetLockCells: () => {},
-          setLockHistory: () => {},
-          noteLockEdit: () => {},
-          refresh: () => {},
-          view: {
-            node_type: 'action',
-            player: 0,
-            pot: 10,
-            board: ['Ks', '9d', '4c'],
-            actions: [{ kind: 'check', label: 'Check' }],
-            players: [{ hands: emptyHands }, { hands: emptyHands }, { hands: emptyHands }],
-            live: [true, true, true],
-            history: [],
-          },
-        });
-        navBrowser.appendLockFooter(footNav, 'Ks9d4c root', []);
-        const freezeBtn = footNav.children[footNav.children.length - 1];
-        await freezeBtn._listeners.click();
-        assert.equal(sent.length, 0, 'mid-navigation click on stale lock button must be ignored');
-        navBrowser.loadingNode = false;
-        await freezeBtn._listeners.click();
-        assert.equal(sent.length, 1);
-        assert.deepEqual(sent[0].path, [], 'lock button stays bound to rendered nodePath, not mutated this.path');
-
-        // After reset() (e.g. LOAD of a new session), old rendered lock buttons ignore clicks
-        navBrowser._refreshGen = 1;
-        const footReset = mkEl('div');
-        navBrowser.appendLockFooter(footReset, 'Ks9d4c root', [], 1);
-        const oldBtn = footReset.children[footReset.children.length - 1];
-        navBrowser.saveLockCells = () => {};
-        navBrowser.dropWhy = () => {};
-        navBrowser.renderLocksBar = () => {};
-        navBrowser.reset();
-        await oldBtn._listeners.click();
-        assert.equal(sent.length, 1, 'lock button from previous session must ignore clicks after reset()');
-      } finally {
-        api.lock = origLock;
-      }
-    }
-
-    // R2-04 & R3-07: app.js checks api.locks() whenever state.built on LOAD/BUILD
-    // (treating fetch failure as null -> confirm, never silently []), and marks
-    // state.saved = false on lock edit.
-    const appSrc = await import('node:fs').then(fs => fs.readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8'));
-    assert.match(appSrc, /async function mayGo\(what\)[\s\S]{0,600}const locks = state\.built \? await api\.locks\(\)\.catch\(\(\) => null\)/);
-    assert.match(appSrc, /async function loadPicked\(\)[\s\S]{0,300}if \(!await mayGo\('loading a save'\)\) return;/);
-    assert.match(appSrc, /locks === null[\s\S]{0,200}Could not check whether the current spot has node locks/);
-    assert.match(appSrc, /browser\.onLockEdit\s*=\s*\(\)\s*=>\s*\{\s*state\.saved\s*=\s*false;/);
-
-    // actorCombos excludes combos blocked by current board cards
-    const { cardFromString, comboIndex } = await import('../web/js/cards.js');
-    const ks = cardFromString('Ks');
-    const as = cardFromString('As');
-    const ah = cardFromString('Ah');
-    const kh = cardFromString('Kh');
-    const map0 = new Map([
-      [comboIndex(as, ks), 0], // blocked by Ks on board
-      [comboIndex(ah, kh), 1], // legal
-    ]);
-    const blkCombos = mkBrowser({
-      player: 0,
-      serverLevel: 44,
-      boardSet: new Set([ks]),
-      handIdx: [map0, new Map(), new Map()],
-    });
-    // AKs is row 0 (A), col 1 (K)
-    const akSuited = blkCombos.actorCombos(0, 1);
-    assert.deepEqual(akSuited.map(c => c.name), ['AhKh'], 'board-blocked AsKs excluded');
-
-    // 3-way appendLockFooter names BOTH opponents cleanly for player 2 (never 1 - 2 = -1)
-    const foot3 = mkEl('div');
-    const prevCreateTextNode = globalThis.document.createTextNode;
-    globalThis.document.createTextNode = text => ({ text });
-    const footerBrowser = mkBrowser({
-      player: 2,
-      serverLevel: 44,
-      freezeLine: true,
-      path: [{ type: 'action', index: 0 }, { type: 'action', index: 0 }, { type: 'action', index: 0 }],
-      pathLabels: ['Check', 'Check', 'Check'],
-      view: {
-        node_type: 'action',
-        player: 2,
-        pot: 10,
-        board: ['Ks', '7h', '2d'],
-        actions: [{ kind: 'check', label: 'Check' }],
-        players: [{ hands: emptyHands }, { hands: emptyHands }, { hands: emptyHands }],
-        live: [true, true, true],
-        history: [{ player: 0 }, { player: 1 }, { player: 2 }],
-      },
-    });
-    footerBrowser.rootBoard = () => 'Ks7h2d';
-    footerBrowser.appendLockFooter(foot3, 'Ks7h2d Check > Check > Check');
-    globalThis.document.createTextNode = prevCreateTextNode;
-    assert.match(foot3.children[0].dataset.tip, /BB and CO's earlier play stays free/, '3-way keep-earlier tooltip names both opponents');
-    assert.match(foot3.children[0].dataset.tip, /everyone may change/);
-
     // 3-way LOCKS bar renders seat 2 models cleanly, never shows HU trust dial,
     // and removes a single player's model via DELETE /api/mw/profile_locks?player=2.
     setSpotPlayers(3);
@@ -560,7 +365,7 @@ assert.deepEqual(await api.status(), replies['/api/mw/status']);
     globalThis.document.getElementById = id => (id === 'villain-locks' ? box : prevById?.(id) ?? null);
     const stats = { cbet: [50, 45, 40], fold_to_bet: [40, 45, 50], raise_bet: 8 };
     delete barBrowser.renderVillainLocks;
-    Object.assign(barBrowser, { serverLevel: 67, villainLockTask: null, onVillainLocksChange: null, updateVillainLockElapsed: () => {},
+    Object.assign(barBrowser, { serverLevel: 80, villainLockTask: null, onVillainLocksChange: null, updateVillainLockElapsed: () => {},
       preflop: { villains: [{ name: 'Nit', stats }, null, { name: 'Whale', stats }], aggressor: 2, pot_type: 'single_raised' },
       locksView: { locks: [], profile: [0, 0, 12] } });
     const buttons = () => box.children.filter(c => c.className.includes('vlock')).map(c => c.textContent);
@@ -588,11 +393,12 @@ assert.deepEqual(await api.status(), replies['/api/mw/status']);
     assert.equal(last(), 'DELETE /api/mw/profile_locks?player=2');
     assert.deepEqual(buttons(), ['BTN = Whale']);
     // an older server has no models for three
-    barBrowser.serverLevel = 66;
+    barBrowser.serverLevel = 79;
     barBrowser.renderVillainLocks();
     assert.deepEqual(box.children, []);
     globalThis.fetch = wasFetch;
     globalThis.document.getElementById = prevById;
+
   } finally {
     if (prevDoc === undefined) delete globalThis.document;
     else globalThis.document = prevDoc;

@@ -351,10 +351,10 @@ pub fn sanity3(r: &Record3) -> Option<String> {
             if (v.reach[p][k] > 0.0) && !held {
                 return Some(format!("player {p} class {k}: reach without range weight"));
             }
-            if let Some(e) = v.eq[p][k] {
-                if !(-1e-4..=1.0001).contains(&(e as f64)) {
-                    return Some(format!("player {p} class {k}: equity {e}"));
-                }
+            if let Some(e) = v.eq[p][k]
+                && !(-1e-4..=1.0001).contains(&(e as f64))
+            {
+                return Some(format!("player {p} class {k}: equity {e}"));
             }
             if let Some(x) = v.value[p][k] {
                 // nobody wins more than the pot plus both other stacks, or loses more than its own stack

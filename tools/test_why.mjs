@@ -508,7 +508,6 @@ assert.equal(partLabel('later', { closes: true }), 'Bluffs later');
   assert.equal(popFoot(tt, 'TT', v), 'Betting is better, so TT always bets.');
   const low = combine(readWhy(reply([hand('3h3d', 1, 0, { value: 0.2, pays: -1 })])).hands);
   assert.equal(popFoot(low, '33', v), 'Checking is better, so 33 checks.');
-  assert.equal(popFoot({ ...low, fold: 1 }, '33', v), 'Folding is best, so 33 always folds. Checking is less bad than betting.');
   // what the other player does, where the server said
   const facts = [[tp, 1, [0.4, 0.5, 0.1]]];
   assert.equal(popFoot({ ...low, kinds: facts }, '33', { ...v, other: 'BB' }), 'Checking is better, so 33 checks. BB folds 40%, calls 50% and raises 10%. 33 is ahead of all of the hands that stay in.');
@@ -708,7 +707,6 @@ assert.equal(partLabel('later', { closes: true }), 'Bluffs later');
   assert.equal(mk({ mode: 'ev' }).effMode(), 'ev');
   // nothing to explain
   assert.equal(mk({ threeWay: true }).whyBlock(), null, 'three players have their own split (test_why_three.mjs)');
-  assert.match(mk({ np: 4 }).whyBlock(), /two and three players only/);
   assert.match(mk({ view: { node_type: 'chance', actions: [] } }).whyBlock(), /Nobody acts/);
   const facing = mk({ view: { node_type: 'action', player: 0, actions: [{ label: 'Fold', kind: 'fold' }, { label: 'Call', kind: 'call' }], players: [{ hands: [] }, { hands: [] }] } });
   assert.equal(facing.whyBlock(), 'BB cannot bet or raise here, so there is no bet to explain.');

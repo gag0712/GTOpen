@@ -6,10 +6,9 @@ For installing and using the app, start with the [README](../README.md). For wor
 
 | Path | Contents |
 | --- | --- |
-| `crates/solver` | The Rust engine: the postflop solver, the Preflop Lab and the CUDA kernels |
+| `crates/solver` | The Rust engine: the postflop solver, the Preflop Lab and what runs on graphics cards |
 | `crates/server` | The local HTTP server and API; it also serves `web/` |
-| `crates/desktop` | The installed app for Windows and Mac: starts the server and shows the page |
-| `installer` | Builds and checks the two installers; [the weekly release](agents/releases.md) |
+| `crates/launcher` | Starts an installed GTOpen (the Mac app, the Windows setup). A checkout does not use it. See [the installable packages](packages.md) |
 | `web` | The browser page: plain HTML, CSS and JavaScript modules, no build step |
 | `tools` | Launchers, page tests (`test_*.mjs`), the data generator and the leaf-net training harness |
 | `research` | Reports, scripts and figures from performance and modeling studies; [where the raw records are](../research/README.md) |
@@ -19,11 +18,12 @@ For installing and using the app, start with the [README](../README.md). For wor
 
 ### Using the solver crate on its own
 
-`crates/solver` does not build from `crates/` alone. It compiles in three files from
+`crates/solver` does not build from `crates/` alone. It compiles in four files from
 other folders, so a sparse or vendored checkout needs these as well:
 
 - `tools/datagen/mixes.json`
 - `cache/contextual/ignition-nl10-reraise-v1.json`
+- `cache/preflop_tie169_exact.bin`
 - `research/preflop-evolution/behavior/pass3/evidence-metadata.json`
 
 Keep `.cargo/config.toml` too: it builds for your own processor, which makes CPU solves
@@ -52,9 +52,35 @@ cargo test --release --features gpu --test gpu --test preflop_gpu -- --test-thre
 # Three-player GPU tests (marked ignored, so the plain command skips them)
 cargo test --release --features gpu -p solver --lib multiway -- --ignored --test-threads=1
 
+# A Mac's own GPU (docs/metal.md has the rest)
+cargo test --release -p solver --features metal --test metal -- --test-threads=1
+
 # Page tests, one file each
 node tools/test_version.mjs
 ```
+
+A page test that cuts a piece out of a file by its lines reads that file with
+`.replaceAll('\r\n', '\n')`: Git for Windows checks it out with other line ends.
+
+### Using the app at random
+
+`node tools/random_use.mjs api` asks a server of its own for two minutes: spots, locks,
+solves, saves, walks through the trees, in any order and sometimes several at once. It
+checks what has to be true of every answer: a hand's shares add up to 1, the players'
+EVs to the pot, a save gives back the same play. `node tools/random_use.mjs page` clicks
+and writes on the page in Chrome and looks for errors. `--seed` and `--seconds` say which
+way and how long. What goes wrong is told with the last things done before it. Try a few
+seeds after a change of the server's sessions or of a whole tab: what several features do
+to each other is seldom in a test of one of them.
+
+### Using the app on a graphics card
+
+`node tools/app-check.mjs` goes through the app in one order, as a person would, on the
+card of this computer: a wide flop looked at in Browse while it is solved, STOP, a save, a
+lock, a report, three players on a flop too big for the card, the Preflop Lab. It takes
+about 20 minutes (`quick`: small spots, a few minutes), prints how long everything took,
+and counts what did not end on the card or looks wrong. The tests above show that a card
+computes the right numbers, this one that the app gets along with it.
 
 ## Versions
 

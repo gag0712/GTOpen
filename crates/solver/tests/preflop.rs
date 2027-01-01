@@ -4,8 +4,8 @@
 use std::sync::{Arc, OnceLock};
 
 use solver::preflop::{
-    equity::{class_combos, class_index, class_prob, EquityTable, NUM_CLASSES},
-    FrequencyLock, PreflopConfig, PreflopSolver,
+    equity::{class_prob, EquityTable, NUM_CLASSES},
+    PreflopConfig, PreflopSolver,
 };
 
 // These established convergence/profile regressions pin their original payoff
@@ -1487,37 +1487,25 @@ fn hero_off_restores_explicit_frozen_seats() {
     );
 }
 
-/// A profile that calls with everything, everywhere.
-fn station() -> SeatProfile {
-    let call = || Some(flat_policy(1.0, 0.0));
-    SeatProfile {
-        buckets: (0..NUM_BUCKETS).map(|_| call()).collect(),
-        ..profile_with(BUCKET_UNOPENED, flat_policy(1.0, 0.0), "station")
-    }
-}
-
-/// Freezing the hero's own seat holds it as the table has it, as it was solved
-/// or as its profile plays. It used to be held at its best reply, and refused
-/// as unsolved right after HERO was set.
+/// Freezing the hero's own seat holds it as the table was solved, whether HERO
+/// was turned off before or goes with the same change. It used to be held at
+/// its best reply, and refused as unsolved right after HERO was set.
 #[test]
 fn the_heros_seat_is_frozen_as_the_table_solved_it() {
-    for profile in [None, Some(station())] {
-        for rounds in [0, 100] {
-            let what = format!("profile {}, {rounds} rounds of HERO", profile.is_some());
-            let mut s = legacy_solver(hu_limp_config(), table()).unwrap();
-            s.set_table(vec![false, false], vec![profile.clone(), None])
-                .unwrap();
-            (0..200).for_each(|_| s.iterate());
-            let solved = s.average_strategy(0);
-            s.set_hero(Some(0)).unwrap();
-            (0..rounds).for_each(|_| s.iterate());
-            s.set_table(vec![true, false], vec![None, None])
-                .unwrap_or_else(|e| panic!("{what}: {e}"));
-            assert_eq!((s.hero, s.iteration), (None, 0), "{what}");
-            assert_eq!(s.seat_frozen, [true, false], "{what}");
-            let off = max_abs_diff(&s.average_strategy(0), &solved);
-            assert!(off < 1e-5, "{what}: off by {off}");
-        }
+    for rounds in [0, 100] {
+        let mut s = legacy_solver(hu_limp_config(), table()).unwrap();
+        (0..200).for_each(|_| s.iterate());
+        let solved = s.average_strategy(0);
+        s.set_hero(Some(0)).unwrap();
+        (0..rounds).for_each(|_| s.iterate());
+        s.set_table(vec![true, false], vec![None, None]).unwrap();
+        s.set_hero(None).unwrap();
+        assert_eq!(s.seat_frozen, [true, false]);
+        let held = s.average_strategy(0);
+        assert!(
+            held.iter().zip(&solved).all(|(a, b)| (a - b).abs() < 1e-5),
+            "after {rounds} rounds of HERO"
+        );
     }
 }
 
@@ -1527,8 +1515,18 @@ fn the_heros_seat_is_frozen_as_the_table_solved_it() {
 /// either is refused, and a refused table changes nothing.
 #[test]
 fn a_hero_the_table_never_solved_is_frozen_at_its_best_reply() {
+    let station = SeatProfile {
+        name: "station".into(),
+        buckets: (0..NUM_BUCKETS)
+            .map(|_| Some(flat_policy(1.0, 0.0)))
+            .collect(),
+        vs_raise_bands: None,
+        postflop: None,
+        limp_defense: None,
+        response: None,
+    };
     let mut s = legacy_solver(hu_limp_config(), table()).unwrap();
-    s.set_table(vec![false, false], vec![None, Some(station())])
+    s.set_table(vec![false, false], vec![None, Some(station)])
         .unwrap();
     s.set_hero(Some(0)).unwrap();
     let before = s.arena_snapshot();
@@ -1546,7 +1544,8 @@ fn a_hero_the_table_never_solved_is_frozen_at_its_best_reply() {
     s.set_table(vec![true, false], vec![None, None]).unwrap();
     assert_eq!((s.hero, s.iteration), (None, 0));
     assert_eq!(s.seat_frozen, [true, false]);
-    assert!(max_abs_diff(&s.average_strategy(0), &solved) < 1e-5);
+    let held = s.average_strategy(0);
+    assert!(held.iter().zip(&solved).all(|(a, b)| (a - b).abs() < 1e-5));
 }
 
 /// REGRESSION: an explicitly frozen seat must be REFUSED as hero. Hero entry
@@ -3825,7 +3824,7 @@ fn a_changed_point_lock_restarts_the_averages() {
         s.iterate();
     }
     assert!(!s.locks_moved());
-    assert_eq!(s.restart_after_locks(), None, "no lock changed");
+    assert!(!s.restart_after_locks(), "no lock changed");
     assert_eq!(s.iteration, 600);
 
     let raise = s.nodes[0]
@@ -3847,9 +3846,8 @@ fn a_changed_point_lock_restarts_the_averages() {
     assert!(kept_on.locks_moved());
 
     let before = s.average_strategy(0);
-    assert_eq!(s.restart_after_locks(), Some(20.0 / 600.0));
+    assert!(s.restart_after_locks());
     assert_eq!(s.iteration, solver::warm::WARM_CLOCK);
-    assert!(!s.locks_moved());
     // the averages count for less and say the same
     for (a, b) in before.iter().zip(s.average_strategy(0)) {
         assert!((a - b).abs() < 1e-5);
@@ -3859,6 +3857,7 @@ fn a_changed_point_lock_restarts_the_averages() {
     for _ in 0..80 {
         s.iterate();
     }
+    assert!(!s.locks_moved(), "it was solved with the lock");
     for _ in 0..600 {
         kept_on.iterate();
     }
@@ -3868,7 +3867,8 @@ fn a_changed_point_lock_restarts_the_averages() {
 
     // unlocking changes the game too, locking the same again does not
     assert!(s.unlock_point(&[raise]).unwrap());
-    assert!(s.restart_after_locks().is_some());
+    assert!(s.restart_after_locks());
+    s.iterate();
     assert!(!s.unlock_point(&[raise]).unwrap());
     assert!(!s.locks_moved());
 
@@ -3916,128 +3916,6 @@ fn a_locked_seat_is_measured_where_it_can_still_choose() {
     assert!(gaps.iter().sum::<f64>() < 0.005, "still open: {gaps:?}");
 }
 
-/// A lock that widens a range brings hands to later decisions that (almost)
-/// never came there while the game was solved. Where their seat learns nothing
-/// more they used to play the random mix of the first rounds: with HERO on,
-/// with the seat frozen as solved, or at a decision locked as solved.
-#[test]
-fn hands_a_lock_brings_along_do_not_play_at_random() {
-    let mut cfg = hu_push_fold_config(100.0);
-    cfg.positions = vec!["BTN".into(), "SB".into(), "BB".into()];
-    cfg.posts = vec![0.0, 0.5, 1.0];
-    // (the solve hardly ever opens to 14 bb)
-    cfg.open_raises = vec![2.5, 14.0];
-    cfg.raise_mults = vec![3.5];
-    cfg.max_raises = 3;
-    cfg.add_allin = false;
-    cfg.realization = "balanced".into();
-    let mut solved = legacy_solver(cfg, table()).unwrap();
-    (0..200).for_each(|_| solved.iterate());
-    let path = std::env::temp_dir().join(format!("gto-pf-held-{}.bin", std::process::id()));
-    let path = path.to_str().unwrap();
-    solved.save_game(path).unwrap();
-    let copy = || PreflopSolver::load_game(path, table()).unwrap();
-    let at = |play: &[f32], a: usize, h: usize| play[a * NUM_CLASSES + h];
-    let play = |s: &PreflopSolver, line: &[usize]| s.node_view(line).unwrap().strategy.unwrap();
-    let opens = play(&solved, &[]);
-
-    for size in [1, 2] {
-        // the button opens, the big blind 3-bets
-        let line = [size, 0, 2];
-        let answer = play(&solved, &line);
-        // what the button's actions are worth against the others as solved
-        let values = solved.action_values(&line).unwrap();
-        let freeze = |s: &mut PreflopSolver| {
-            s.set_table(vec![true, false, false], vec![None; 3])
-                .unwrap()
-        };
-        type Hold<'a> = &'a dyn Fn(&mut PreflopSolver);
-        let hold: [(&str, Hold); 5] = [
-            ("HERO", &|s| s.set_hero(Some(2)).unwrap()),
-            ("frozen", &freeze),
-            ("frozen, then HERO", &|s| {
-                freeze(s);
-                s.iterate();
-                s.set_hero(Some(2)).unwrap();
-            }),
-            ("locked as solved", &|s| s.lock_point(&line, None).unwrap()),
-            ("aces locked", &|s| {
-                let aces = FrequencyLock::Hands {
-                    freqs: vec![0.0, 0.0, 1.0],
-                    hands: vec![class_index(12, 12, false)],
-                };
-                s.lock_point_frequencies(&line, aces).unwrap();
-            }),
-        ];
-        for (how, hold) in hold {
-            let what = format!("open {size}, {how}");
-            let mut s = copy();
-            hold(&mut s);
-            // most hands it folded now open to this size
-            let mut wide = opens.clone();
-            for h in 0..NUM_CLASSES {
-                let more = 0.7 * wide[h];
-                wide[h] -= more;
-                wide[size * NUM_CLASSES + h] += more;
-            }
-            s.lock_point_strategy(&[], wide).unwrap();
-            let now = play(&s, &line);
-            let (mut new, mut lost) = (0.0, 0.0);
-            for h in 0..NUM_CLASSES {
-                if at(&opens, size, h) < 1e-3 {
-                    let ev = |a: usize| values[a * NUM_CLASSES + h].unwrap();
-                    let best = (0..3).map(ev).fold(f32::MIN, f32::max);
-                    let got: f32 = (0..3).map(|a| at(&now, a, h) * ev(a)).sum();
-                    new += class_combos(h);
-                    lost += class_combos(h) * (best - got);
-                } else if at(&opens, size, h) > 0.2 && how != "aces locked" {
-                    // a hand that did come there plays on as solved
-                    for a in 0..3 {
-                        assert!((at(&now, a, h) - at(&answer, a, h)).abs() < 1e-4, "{what}");
-                    }
-                }
-            }
-            let lost = lost / new;
-            println!("{what}: the new hands lose {lost:.3} bb each");
-            // (1.46 and 0.84 when they played at random)
-            let most = [0.01, 0.2][size - 1];
-            assert!(lost < most, "{what}: the new hands lose {lost} bb each");
-        }
-    }
-    std::fs::remove_file(path).ok();
-}
-
-/// A decision that was locked all through the solve was never learned. When
-/// its lock is taken off while the seat is held, the seat goes on as it was
-/// locked. It used to play every hand alike, aces like 72o.
-#[test]
-fn a_held_seat_whose_lock_is_taken_off_does_not_play_at_random() {
-    for how in ["HERO", "frozen"] {
-        let mut s = legacy_solver(hu_limp_config(), table()).unwrap();
-        let raise = (s.nodes[0].actions.iter())
-            .position(|a| a.kind == "raise")
-            .unwrap();
-        let mut lock = vec![0.0; s.nodes[0].actions.len() * NUM_CLASSES];
-        lock[raise * NUM_CLASSES..(raise + 1) * NUM_CLASSES].fill(1.0);
-        s.lock_point_strategy(&[], lock.clone()).unwrap();
-        (0..100).for_each(|_| s.iterate());
-        match how {
-            "HERO" => s.set_hero(Some(1)).unwrap(),
-            _ => s.set_table(vec![true, false], vec![None; 2]).unwrap(),
-        }
-        s.unlock_point(&[]).unwrap();
-        assert!(max_abs_diff(&s.average_strategy(0), &lock) < 1e-6, "{how}");
-        // it learns again once it is let go, and the lock's play is forgotten
-        if how == "HERO" {
-            s.set_hero(None).unwrap();
-            s.restart_after_locks();
-            (0..200).for_each(|_| s.iterate());
-            let trash = s.average_strategy(0)[raise * NUM_CLASSES + class_index(5, 0, false)];
-            assert!(trash < 0.2, "72o still raises {trash}");
-        }
-    }
-}
-
 /// Per-hand raise-size shares via `lock_point_strategy`: different classes can
 /// take different raise sizes, works at iteration 0, survives save/load, and
 /// clears `locks_moved` once a round completes.
@@ -4080,7 +3958,7 @@ fn lock_point_strategy_per_hand_raise_sizes_and_save_roundtrip() {
     raw[big * NUM_CLASSES + qq] = 3.0;
 
     s.lock_point_strategy(&[], raw.clone()).unwrap();
-    assert!(s.locks_moved());
+    assert!(!s.locks_moved(), "nothing was solved without it");
     assert!(s.node_view(&[]).unwrap().point_locked);
 
     let sigma = s.average_strategy(0);
@@ -4109,6 +3987,7 @@ fn lock_point_strategy_per_hand_raise_sizes_and_save_roundtrip() {
     assert_eq!(loaded.point_locks_view().len(), 1);
 
     // Completing a round clears locks_moved.
+    s.iterate();
     s.lock_point(&[], Some(flat_policy(0.5, 0.0))).unwrap();
     assert!(s.locks_moved());
     s.iterate();

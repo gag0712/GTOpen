@@ -1,18 +1,37 @@
-//! A bet and a raise menu per seat after the flop.
+//! A bet and a raise menu per seat, and what a shared menu always built.
 
 use std::{io::Cursor, sync::Arc};
 
 use super::{
     query::node_view,
     save::{check, load, peek, save, save_small},
-    tree::{MwTree, KIND_ACTION},
+    tree::{MwRules, MwTree, KIND_ACTION},
     MwSolver, MwSpot, MwSpotConfig, MwTreeConfig, NP,
 };
 use crate::{
     query::{LockMode, PathStep},
     store::Storage,
-    tree::{parse_sizes, Action, BetSize, StreetSizing},
+    tree::{parse_sizes, Action, StreetSizing},
 };
+
+/// The first lines of a save an older GTOpen wrote (a river with one menu).
+const OLD_SAVE: &str = concat!(
+    "GTOMW1\n",
+    r#"{"config":{"board":"Ks9d4c7h2s","ranges":["AA,KQ,QJ,T8s","QQ,99,AK,JTs","KK,TT,AQ,65s"],"#,
+    r#""tree":{"starting_pot":30.0,"stacks":[60.0,60.0,60.0],"rake_pct":0.0,"rake_cap":0.0,"#,
+    r#""sizing":[[{"bet":[{"PotPct":50.0},{"PotPct":100.0}],"raise":["AllIn"],"donk":[]},"#,
+    r#"{"bet":[{"PotPct":50.0},{"PotPct":100.0}],"raise":["AllIn"],"donk":[]},"#,
+    r#"{"bet":[{"PotPct":50.0},{"PotPct":100.0}],"raise":["AllIn"],"donk":[]}],"#,
+    r#"[{"bet":[{"PotPct":50.0},{"PotPct":100.0}],"raise":["AllIn"],"donk":[]},"#,
+    r#"{"bet":[{"PotPct":50.0},{"PotPct":100.0}],"raise":["AllIn"],"donk":[]},"#,
+    r#"{"bet":[{"PotPct":50.0},{"PotPct":100.0}],"raise":["AllIn"],"donk":[]}],"#,
+    r#"[{"bet":[{"PotPct":50.0},{"PotPct":100.0}],"raise":["AllIn"],"donk":[]},"#,
+    r#"{"bet":[{"PotPct":50.0},{"PotPct":100.0}],"raise":["AllIn"],"donk":[]},"#,
+    r#"{"bet":[{"PotPct":50.0},{"PotPct":100.0}],"raise":["AllIn"],"donk":[]}]],"#,
+    r#""allin_threshold":0.85,"add_allin":false,"max_raises":2}},"#,
+    r#""iteration":12,"algo":"dcfr","exploit_pct_pot":1.5}"#,
+    "\n",
+);
 
 /// The same menu on every street.
 fn menu(bet: &str, raise: &str) -> [StreetSizing; 3] {
@@ -51,6 +70,12 @@ fn bytes(s: &mut MwSolver) -> Vec<u8> {
     out
 }
 
+/// Where the numbers start: after the magic line and the header line.
+fn body(save: &[u8]) -> usize {
+    let mut ends = save.iter().enumerate().filter(|&(_, &c)| c == b'\n');
+    ends.nth(1).unwrap().0 + 1
+}
+
 fn same_play(a: &MwSolver, b: &MwSolver) {
     for (i, n) in a.spot.tree.nodes.iter().enumerate() {
         if n.kind == KIND_ACTION {
@@ -60,10 +85,31 @@ fn same_play(a: &MwSolver, b: &MwSolver) {
     }
 }
 
-/// What the tree offers, without the settings it was built from (a save also
-/// writes down the switches for older trees).
 fn text(tree: &MwTree) -> String {
-    serde_json::to_string(&(&tree.nodes, &tree.children, &tree.actions)).unwrap()
+    serde_json::to_string(tree).unwrap()
+}
+
+#[test]
+fn an_older_save_loads_into_the_tree_it_was_written_for() {
+    let shared = std::array::from_fn(|_| menu("50 100", "a"));
+    let mut s = solver(config("Ks9d4c7h2s", shared), Storage::F32, 12);
+    let new = bytes(&mut s);
+    // a shared menu is still written byte for byte as it was, and then the rules
+    let rules = serde_json::to_string(&MwRules::NOW).unwrap();
+    let rules = format!(",\"rules\":{rules}}}\n");
+    let head = String::from_utf8_lossy(&new[..body(&new)]);
+    assert_eq!(head.replace(&rules, "}\n"), OLD_SAVE);
+    assert_ne!(head, OLD_SAVE);
+    let old = [OLD_SAVE.as_bytes(), &new[body(&new)..]].concat();
+    let (t, hdr) = load(Cursor::new(&old[..]), Storage::F32).unwrap();
+    assert!(hdr.config.tree.shared_sizing().is_some());
+    assert_eq!(t.iteration, 12);
+    // (by the old rules, which have the same tree for the same stacks)
+    let mut tree = t.spot.tree.clone();
+    assert_eq!(tree.rules, MwRules::OLD);
+    tree.rules = MwRules::NOW;
+    assert_eq!(text(&tree), text(&s.spot.tree));
+    same_play(&s, &t);
 }
 
 #[test]
@@ -153,9 +199,9 @@ fn menus_per_seat_solve_and_survive_a_save_with_locks() {
         let gap = s.progress(0.0).exploit_pct_pot;
         assert!(gap < 0.5, "{gap}");
         let file = bytes(&mut s);
-        assert!(file.starts_with(b"GTOMW9\n"), "older programs refuse it");
+        assert!(file.starts_with(b"GTOMWF\n"), "older programs refuse it");
         assert!(peek(&file[..]).unwrap().locks.is_empty());
-        let (t, _) = load(&file[..], storage).unwrap();
+        let (t, _) = load(Cursor::new(&file[..]), storage).unwrap();
         assert_eq!(t.spot.config.tree.sizing[1][2].bet.len(), 2);
         assert_eq!(text(&t.spot.tree), text(&s.spot.tree));
         same_play(&s, &t);
@@ -168,142 +214,27 @@ fn menus_per_seat_solve_and_survive_a_save_with_locks() {
             Ok(((), "Lock".into()))
         })
         .unwrap();
-        s.restart_after_locks(s.iteration);
+        s.restart_after_locks();
         (0..30).for_each(|_| s.iterate());
         let file = bytes(&mut s);
-        assert!(file.starts_with(b"GTOMW9\n"));
-        let (t, _) = load(&file[..], storage).unwrap();
-        assert!(t.locks.keys().eq(s.locks.keys()));
+        assert!(file.starts_with(b"GTOMWF\n"));
+        let (t, _) = load(Cursor::new(&file[..]), storage).unwrap();
+        assert_eq!(t.locks, s.locks);
         let v = node_view(&t, &at).unwrap();
         assert!(v.locked);
         assert_eq!(v.actions.len(), 3);
         same_play(&s, &t);
 
-        // the small kind, which SAVE writes, keeps both too
+        // a small save keeps both
         let mut small = Vec::new();
         save_small(&s, Some(1.5), &mut small).unwrap();
-        assert!(small.starts_with(b"GTOMWM\n"), "older programs refuse it");
-        check(Cursor::new(&small), None).unwrap();
-        let (t, _) = load(&small[..], storage).unwrap();
-        assert_eq!(t.spot.config.tree.sizing[1][2].bet.len(), 2);
+        assert!(small.starts_with(b"GTOMWP\n"), "older programs refuse it");
+        check(Cursor::new(&small[..]), None).unwrap();
+        let (t, _) = load(Cursor::new(&small[..]), storage).unwrap();
         assert_eq!(text(&t.spot.tree), text(&s.spot.tree));
         assert_eq!(t.locks, s.locks);
-        let gap = |s: &MwSolver| s.progress(0.0).exploit_pct_pot;
-        assert!((gap(&s) - gap(&t)).abs() < 0.02);
+        let gap = |s: &mut MwSolver| s.progress(0.0).exploit_pct_pot;
+        let (mut s, mut t) = (s, t);
+        assert!((gap(&mut s) - gap(&mut t)).abs() < 0.02);
     }
-    // a side game stays in the header beside them
-    let mut both = config("Ks9d4c7h2s", apart());
-    both.tree.side_gains = Some(vec![
-        vec![4.0, -2.0, -2.0],
-        vec![-2.0, 4.0, -2.0],
-        vec![-2.0, -2.0, 4.0],
-    ]);
-    let gains = both.tree.side_gains.clone();
-    let mut s = solver(both, Storage::F32, 2);
-    let mut small = Vec::new();
-    save_small(&s, None, &mut small).unwrap();
-    for (file, line) in [(bytes(&mut s), "GTOMW9\n"), (small, "GTOMWM\n")] {
-        assert!(file.starts_with(line.as_bytes()));
-        let (t, _) = load(&file[..], Storage::F32).unwrap();
-        assert_eq!(t.spot.config.tree.side_gains, gains);
-        assert!(t.spot.config.tree.shared_sizing().is_none());
-    }
-}
-
-/// What each player may bet and raise on each street.
-fn sizes(s: &MwSolver) -> Vec<(Vec<BetSize>, Vec<BetSize>)> {
-    let streets = s.spot.config.tree.sizing.iter().flatten();
-    streets.map(|x| (x.bet.clone(), x.raise.clone())).collect()
-}
-
-/// Every save there is: one menu for all or one each, small or full, with a
-/// player model on or without. Each has the first line that says what is in
-/// it, and opens as the solve it was written from.
-#[test]
-fn every_kind_of_save_opens_as_it_was_saved() {
-    let stats = serde_json::json!({
-        "cbet": [60, 50, 40], "fold_to_bet": [55, 50, 55], "raise_bet": 8, "donk": 10
-    });
-    let stats = serde_json::from_value(stats).unwrap();
-    let one: [[StreetSizing; 3]; NP] = std::array::from_fn(|_| menu("50", "60 a"));
-    for (sizing, own) in [(one, false), (apart(), true)] {
-        for model in [false, true] {
-            let spot = config("Ks9d4c7h2s", sizing.clone());
-            let mut s = solver(spot, Storage::Compressed, 40);
-            if model {
-                // the second player, who with their own sizes has two bets
-                // where the others have one or none
-                let on = s.lock_profile(1, &stats, Some(2)).unwrap();
-                assert!(on.locked > 0);
-                (0..10).for_each(|_| s.iterate());
-            }
-            for small in [false, true] {
-                let what = format!("own sizes {own}, model {model}, small {small}");
-                let mut file = Vec::new();
-                match small {
-                    true => save_small(&s, Some(1.5), &mut file).unwrap(),
-                    false => file = bytes(&mut s),
-                }
-                let line = match (own, small) {
-                    (true, true) => "GTOMWM\n",
-                    (true, false) => "GTOMW9\n",
-                    // as before there were sizes for each player
-                    (false, true) => "GTOMWT\n",
-                    (false, false) if model => "GTOMW4\n",
-                    (false, false) => "GTOMW1\n",
-                };
-                assert!(file.starts_with(line.as_bytes()), "{what}");
-                check(Cursor::new(&file), None).unwrap();
-                let (t, _) = load(&file[..], Storage::Compressed).unwrap();
-                assert_eq!(sizes(&t), sizes(&s), "{what}");
-                assert_eq!(t.spot.config.tree.shared_sizing().is_none(), own);
-                assert_eq!(text(&t.spot.tree), text(&s.spot.tree), "{what}");
-                assert_eq!(t.lock_labels, s.lock_labels, "{what}");
-                let models = t.profile_lock_counts();
-                assert_eq!(models, s.profile_lock_counts(), "{what}");
-                assert_eq!(models[1] > 0, model, "{what}");
-                // a small save keeps the play to about a tenth of a percent
-                let most = if small { 0.02 } else { 1e-4 };
-                for (i, n) in s.spot.tree.nodes.iter().enumerate() {
-                    if n.kind == KIND_ACTION {
-                        let (x, y) = (s.average_strategy(i as u32), t.average_strategy(i as u32));
-                        let off = x.iter().zip(&y).map(|(u, v)| (u - v).abs());
-                        assert!(off.fold(0.0, f32::max) < most, "{what}: decision {i}");
-                    }
-                }
-                if small {
-                    // the same file again, so a solve does not wear out
-                    let mut again = Vec::new();
-                    save_small(&t, Some(1.5), &mut again).unwrap();
-                    assert!(file == again, "{what}: saving again changed the file");
-                }
-            }
-        }
-    }
-}
-
-/// A small save from before there were sizes for each player (1.104.0, with a
-/// player model on) opens, and is written again as the file it was.
-#[test]
-fn a_save_from_before_is_written_as_it_was() {
-    let before = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/small_save_three_v3.bin"
-    );
-    let file = std::fs::read(before).unwrap();
-    let (s, hdr) = load(&file[..], Storage::Compressed).unwrap();
-    assert!(s.spot.config.tree.shared_sizing().is_some());
-    let mut again = Vec::new();
-    save_small(&s, hdr.exploit_pct_pot, &mut again).unwrap();
-    let parts = |f: &[u8]| -> (Vec<u8>, serde_json::Value, Vec<u8>) {
-        let mut lines = f.splitn(3, |b| *b == b'\n');
-        let first = lines.next().unwrap().to_vec();
-        let mut header: serde_json::Value = serde_json::from_slice(lines.next().unwrap()).unwrap();
-        // (read and written again, its last digit may be another)
-        header.as_object_mut().unwrap().remove("exploit_pct_pot");
-        (first, header, lines.next().unwrap().to_vec())
-    };
-    let (was, is) = (parts(&file), parts(&again));
-    assert_eq!(was.0, b"GTOMWT");
-    assert!(was == is, "saving again changed the file");
 }

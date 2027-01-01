@@ -25,6 +25,10 @@
 //!   is that plus what the bet earns more than a check IN ITS OWN solve: for
 //!   a user who acts first a check is worth something else in each of them.
 //!
+//! A flop that three players took is compared the same way once two of them are
+//! left on the river (`two_left` in hands_three.rs): then it is a river of two
+//! players. While all three are in there is no comparison.
+//!
 //! Always on the processor, also in a check that uses the graphics card only:
 //! a river is done before a card would have started.
 
@@ -107,33 +111,34 @@ fn sizes_for(pot: f64, stack: f64, bet: Option<f64>) -> Vec<Size> {
     out
 }
 
+/// What a player holds at the decision: two cards and how much of them the
+/// solve still brings there.
+pub(crate) type Held = Vec<(u8, u8, f32)>;
+
 /// The river from the user's decision on.
 struct River<'a> {
-    /// The check's spot as a solve takes it: rake, payouts, side games.
+    /// The spot of the check's solve with the board, the pot and the stacks of
+    /// the decision: rake, payouts and side games as they were.
     base: SpotConfig,
     who: usize,
     want: (u8, u8),
     /// The two ranges at the decision, as the solver reads a range.
     ranges: [String; 2],
-    board: String,
-    pot: f64,
-    stack: f64,
     stop: &'a AtomicBool,
 }
 
-/// A hand's reach at the decision as a range's text, the fullest hand 1.
-fn range_text(view: &NodeView, p: usize, keep: Option<(u8, u8)>) -> String {
-    let hands = &view.players[p].hands;
-    let most = hands.iter().fold(0f32, |m, h| m.max(h.reach));
+/// What a player holds as a range's text, the fullest hand 1.
+fn range_text(hands: &Held, keep: Option<(u8, u8)>) -> String {
+    let most = hands.iter().fold(0f32, |m, h| m.max(h.2));
     if most <= 0.0 && keep.is_none() {
         return String::new();
     }
     let kept = |c1, c2| keep.is_some_and(|want| same_combo((c1, c2), want));
     // the user's hand is in the range even where the solve has it nowhere
-    let missing = keep.filter(|_| !hands.iter().any(|h| kept(h.c1, h.c2)));
+    let missing = keep.filter(|_| !hands.iter().any(|h| kept(h.0, h.1)));
     hands
         .iter()
-        .map(|h| (h.c1, h.c2, h.reach))
+        .copied()
         .chain(missing.map(|(c1, c2)| (c1, c2, 0.0)))
         .filter_map(|(c1, c2, reach)| {
             let mut w = if most > 0.0 { reach / most } else { 0.0 };
@@ -169,7 +174,7 @@ impl River<'_> {
         let tree = &mut cfg.tree;
         let bets = sizes.iter().map(|s| match s.all_in {
             true => BetSize::AllIn,
-            false => BetSize::PotPct(s.to / self.pot * 100.0),
+            false => BetSize::PotPct(s.to / tree.starting_pot * 100.0),
         });
         let mine = StreetSizing {
             bet: bets.collect(),
@@ -185,15 +190,6 @@ impl River<'_> {
             raise: RAISES.to_vec(),
             donk: Vec::new(),
         };
-        let put = tree.starting_pot / 2.0;
-        // the chips in the pot since the flop, by each player
-        let since = self.pot / 2.0 - put;
-        if let Some(icm) = &mut tree.icm {
-            let behind = icm.behind_for(2, tree.effective_stack);
-            icm.behind = Some(behind.iter().map(|b| b - since).collect());
-        }
-        tree.starting_pot = self.pot;
-        tree.effective_stack = self.stack;
         // every size as it is: `sizes_for` left out what is all but all-in
         tree.allin_threshold = 1.0;
         tree.add_allin = false;
@@ -203,7 +199,6 @@ impl River<'_> {
         };
         tree.oop[2] = oop;
         tree.ip[2] = ip;
-        cfg.board = self.board.clone();
         cfg.range_oop = self.ranges[0].clone();
         cfg.range_ip = self.ranges[1].clone();
         cfg
@@ -308,34 +303,60 @@ fn flat(tally: &Tally) -> Vec<i64> {
 /// `null`: no river decision with a bet to make. `{none: "one"}`: all-in is
 /// the only bet. `Ok(None)`: STOP arrived.
 pub(crate) fn compare(
-    spot: &SpotRequest,
+    spot: &SpotConfig,
     view: &NodeView,
     who: usize,
     want: (u8, u8),
     bet: Option<f64>,
     stop: &AtomicBool,
 ) -> Result<Option<serde_json::Value>, String> {
-    let can_check = view.actions.iter().any(|a| a.kind == "check");
-    let base = spot.to_spot_config()?;
-    let stack = base.tree.effective_stack - (view.pot - base.tree.starting_pot) / 2.0;
-    if view.street != 2 || !can_check || stack <= 1e-6 {
+    if view.street != 2 || !view.actions.iter().any(|a| a.kind == "check") {
         return Ok(Some(serde_json::Value::Null));
     }
-    let sizes = sizes_for(view.pot, stack, bet);
+    let mut here = spot.clone();
+    here.board = view.board.concat();
+    // the chips in the pot since the spot's start, by each player
+    let since = (view.pot - here.tree.starting_pot) / 2.0;
+    if let Some(icm) = &mut here.tree.icm {
+        let behind = icm.behind_for(2, here.tree.effective_stack);
+        icm.behind = Some(behind.iter().map(|b| b - since).collect());
+    }
+    here.tree.starting_pot = view.pot;
+    here.tree.effective_stack -= since;
+    let held = |p: usize| -> Held {
+        let hands = view.players[p].hands.iter();
+        hands.map(|h| (h.c1, h.c2, h.reach)).collect()
+    };
+    compare_from(here, &[held(0), held(1)], who, want, bet, stop)
+}
+
+/// The comparison on a river `here` where player `who` may check or bet: the
+/// first to act at its start, the other one once that player has checked.
+/// `held`: what the two hold at that decision. The rest as in `compare`.
+pub(crate) fn compare_from(
+    here: SpotConfig,
+    held: &[Held; 2],
+    who: usize,
+    want: (u8, u8),
+    bet: Option<f64>,
+    stop: &AtomicBool,
+) -> Result<Option<serde_json::Value>, String> {
+    let (pot, stack) = (here.tree.starting_pot, here.tree.effective_stack);
+    if stack <= 1e-6 {
+        return Ok(Some(serde_json::Value::Null));
+    }
+    let sizes = sizes_for(pot, stack, bet);
     if sizes.len() < 2 {
         return Ok(Some(serde_json::json!({ "none": "one" })));
     }
     let river = River {
-        base,
+        ranges: [0, 1].map(|p| range_text(&held[p], (p == who).then_some(want))),
+        base: here,
         who,
         want,
-        ranges: [0, 1].map(|p| range_text(view, p, (p == who).then_some(want))),
-        board: view.board.concat(),
-        pot: view.pot,
-        stack,
         stop,
     };
-    let board = solver::cards::parse_cards(&river.board)?;
+    let board = solver::cards::parse_cards(&river.base.board)?;
     let strength = |c1: u8, c2: u8| {
         let mut seven = board.clone();
         seven.extend([c1, c2]);
@@ -407,7 +428,7 @@ pub(crate) fn compare(
         *w /= sizes.len() as f64;
     }
     Ok(Some(serde_json::json!({
-        "pot": view.pot,
+        "pot": pot,
         "stack": stack,
         "you": sizes.iter().position(|s| s.own).map_or(0, |k| k + 1),
         "check": check,
@@ -416,6 +437,12 @@ pub(crate) fn compare(
         "cells": flat(&cells),
         "own": flat(&own),
     })))
+}
+
+/// What a decision keeps of a comparison: the check does not hang on one that
+/// went wrong. `None`: STOP arrived.
+pub(crate) fn kept(sizes: Result<Option<serde_json::Value>, String>) -> Option<serde_json::Value> {
+    sizes.unwrap_or_else(|why| Some(serde_json::json!({ "none": "failed", "why": why })))
 }
 
 #[cfg(test)]
@@ -485,9 +512,16 @@ mod tests {
         let view = solver.node_view(&path).unwrap();
         let c = solver::cards::parse_cards(hand).unwrap();
         let stop = AtomicBool::new(false);
-        compare(spot, &view, who, (c[0], c[1]), bet, &stop)
-            .unwrap()
-            .unwrap()
+        compare(
+            &spot.to_spot_config().unwrap(),
+            &view,
+            who,
+            (c[0], c[1]),
+            bet,
+            &stop,
+        )
+        .unwrap()
+        .unwrap()
     }
 
     fn list(v: &serde_json::Value) -> Vec<i64> {
@@ -604,6 +638,7 @@ mod tests {
         let view = solver.node_view(&[PathStep::Action { index: 0 }]).unwrap();
         let c = solver::cards::parse_cards("TsTd").unwrap();
         let stop = AtomicBool::new(false);
+        let long = long.to_spot_config().unwrap();
         let paid = compare(&long, &view, 1, (c[0], c[1]), None, &stop)
             .unwrap()
             .unwrap();
@@ -624,8 +659,8 @@ mod tests {
 
     #[test]
     fn no_sizes_off_the_river_or_facing_a_bet_or_when_stopped() {
-        let spot = spot();
-        let built = Spot::new_with_limit(spot.to_spot_config().unwrap(), None).unwrap();
+        let spot = spot().to_spot_config().unwrap();
+        let built = Spot::new_with_limit(spot.clone(), None).unwrap();
         let solver = Solver::with_storage(Arc::new(built), Storage::F32);
         let c = solver::cards::parse_cards("TsTd").unwrap();
         let want = (c[0], c[1]);

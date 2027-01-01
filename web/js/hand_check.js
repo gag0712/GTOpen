@@ -4,10 +4,9 @@
 // page (`my_hands.js`) hands in what the server says:
 //  - before the flop the hand is walked down the game open in the Preflop
 //    Lab (`walkPreflop`, with `io.node(path)` and `io.evs(path)`);
-//  - a hand that sees a flop with two players becomes a job for the server's
-//    hands worker (`flopJob`): the two ranges that reach the flop, the real
-//    pot and stacks, and the bet sizes really used put on the menus. One with
-//    three players: `threeJob` (hand_three.js).
+//  - a hand that sees a flop with two players, or three, becomes a job for
+//    the server's hands worker (`flopJob`): the ranges that reach the flop, the
+//    real pot and stacks, and the bet sizes really used put on the menus.
 // A decision is `{ street, actions, freqs, mine, chosen, evs, loss, ... }`
 // before and after the flop alike; `street` is 'pre' or 0 / 1 / 2.
 //
@@ -19,6 +18,7 @@
 import { RARE_STEP, UNSOLVED_LINE } from './preflop_reach.js';
 import { straddleSeats } from './preflop_straddle.js';
 import { needToWin } from './icm.js';
+import { gainsBySeat, prizeWith } from './preflop_side_game.js';
 import { PLAYED } from './why.js';
 
 export const RANKS = '23456789TJQKA';
@@ -120,6 +120,7 @@ function bountyMisfit(hand, game) {
 // a say in (10 bb beside 100 and 12 is not 10 bb beside 56 and 56).
 function tourMisfit(hand, game, offset) {
   if (+game.rake_pct > 0) return 'a tournament hand, the game takes rake';
+  if (game.side_game) return 'a tournament hand, the game has a side game';
   const bb = x => `${x < 10 ? Math.round(x * 10) / 10 : Math.round(x)} bb`;
   // a site's stacks are before the ante, the Preflop Lab's after it
   const mine = i => hand.seats[i].stack - hand.ante, theirs = i => gameStack(game, i + offset);
@@ -235,6 +236,7 @@ export function gameNotes(hand, game) {
   if (hand.tour == null && stack > 0 && mine > 0 && (mine < stack * 0.7 || mine > stack * 1.5)) {
     notes.push(`you had ${Math.round(mine)} bb, the game is solved at ${Math.round(stack)} bb`);
   }
+  if (game.sideGame && hand.n < game.seats) notes.push(`the game’s side game counts ${game.seats} players, the hand had ${hand.n}`);
   if (hand.ko && !hand.heads) notes.push('the file does not say what each player’s bounty was: the game’s bounties were used');
   if (hand.tour != null && game.payouts === false) notes.push('this tournament hand was checked for chips: the game has no tournament payouts');
   return notes;
@@ -360,7 +362,7 @@ export const DEFAULT_MENU = {
   oop: { bet: ['33', '75', '75'], raise: ['60', '60', '60'], donk: ['', '', ''] },
   ip: { bet: ['33 75', '75', '75'], raise: ['60', '60', '60'], donk: ['', '', ''] },
 };
-export const DEFAULT_ALLIN = 67;
+const DEFAULT_ALLIN = 67;
 
 // OPEN IN BROWSE builds a hand's flop with more to study than the check's
 // own menus hold: a small bet, a big one and an overbet on every street, and
@@ -391,6 +393,14 @@ export const CPU_ROOM = 1_000_000;
 // bet for study: it takes the menu size's place instead of sitting beside it.
 const SAME_BET = 0.15;
 
+// A flop three players take is many times a two-player one, so its menus are
+// lean from the start and a ladder: the server solves the first one the
+// machine has room for (hands_three.rs) and says which. One bet size a street
+// for whoever bets, and one raise: on every street, then on the flop alone,
+// then nowhere but where the hand itself had one.
+const lean = (flop, turn, river) => [{ bet: '50', raise: flop }, { bet: '75', raise: turn }, { bet: '75', raise: river }];
+export const THREE_MENUS = [lean('60', '60', '60'), lean('60', '', ''), lean('', '', '')];
+
 /** What everybody had put in when the flop came, and who was still in. */
 export function atTheFlop(hand) {
   const put = [...hand.posts];
@@ -408,14 +418,8 @@ export function atTheFlop(hand) {
   return { pot, behind, live, players: live.map((l, i) => (l ? i : -1)).filter(i => i >= 0) };
 }
 
-/** The hand's seats in the order they act after the flop: the blinds first. */
-export function flopOrder(hand) {
-  const blinds = hand.n === 2 ? [1, 0] : [hand.n - 2, hand.n - 1];
-  return [...blinds, ...hand.seats.map((_, i) => i).filter(i => !blinds.includes(i))];
-}
-
-/** A size list with the menu size nearest to `pct` swapped for it. */
-export function withSize(list, pct) {
+// A size list with the menu size nearest to `pct` swapped for it.
+function withSize(list, pct) {
   const sizes = String(list || '').split(/[\s,;]+/).filter(Boolean);
   const want = String(Math.max(1, Math.round(pct)));
   const nums = sizes.map((s, i) => [parseFloat(s), i]).filter(([v, i]) => Number.isFinite(v) && !/x$/i.test(sizes[i]));
@@ -444,6 +448,15 @@ function addSize(list, pct) {
   return [...pcts, ...sizes.filter(s => !Number.isFinite(num(s)))].join(' ');
 }
 
+// Seats in the order they act after the flop: the blinds, then the others.
+function flopOrder(hand) {
+  const blinds = hand.n === 2 ? [1, 0] : [hand.n - 2, hand.n - 1];
+  return [...blinds, ...hand.seats.map((_, i) => i).filter(i => !blinds.includes(i))];
+}
+/** The seats that saw the flop, in the order they act after it: the players
+ *  of the flop's solve. */
+export const flopSeats = (hand, flop = atTheFlop(hand)) => flopOrder(hand).filter(i => flop.live[i]);
+
 // The hand after the flop as a tree to solve: who acts first, the menus with
 // the real sizes on them, and the hand's steps. `wide` keeps the menu's own
 // sizes beside the real ones (OPEN IN BROWSE); without it a real size takes
@@ -454,7 +467,7 @@ function handTree(hand, menu, wide) {
   const flop = atTheFlop(hand);
   if (flop.players.length !== 2) return { skip: `${flop.players.length} players saw the flop` };
   if (!flop.players.includes(hand.hero)) return { skip: 'you had folded' };
-  const [first, last] = flopOrder(hand).filter(i => flop.live[i]);
+  const [first, last] = flopSeats(hand, flop);
   const seat = [first, last];
   const who = p => seat.indexOf(p);
   const stack = Math.min(flop.behind[first], flop.behind[last]);
@@ -514,7 +527,8 @@ function handTree(hand, menu, wide) {
  * The Bet sizing OPEN IN BROWSE may fill in for a hand, widest first: each
  * of `BROWSE_MENUS` with every size the hand was really played with on it
  * (`{ oop, ip, allin_threshold }`, as a spot holds them). Empty when the
- * hand has no two-player flop.
+ * hand has no two-player flop: one three players took opens on the sizes it
+ * was checked with (`threeSpot`).
  */
 export function browseMenus(hand, menus = BROWSE_MENUS) {
   const out = [], seen = new Set();
@@ -575,8 +589,11 @@ export async function browsePath(steps, node) {
  * `exp` is `/api/preflop/export` at the line's end; `held` how much of the
  * user's hand class each game seat holds there; `offset` from `gameFit`;
  * `game` the Preflop Lab game's config, for the players not in the hand.
+ * `three`: the server solves flops of three players too (THREE_LEVEL), and
+ * `exp` is then `/api/preflop/export3` for such a hand.
  */
-export function flopJob(hand, exp, { held = [], offset = 0, menu = DEFAULT_MENU, game = null } = {}) {
+export function flopJob(hand, exp, { held = [], offset = 0, menu = DEFAULT_MENU, game = null, three = false } = {}) {
+  if (three && hand.board.length >= 3 && atTheFlop(hand).players.length === 3) return threeJob(hand, exp, { held, offset, game });
   const tree = handTree(hand, menu, false);
   if (tree.skip) return tree;
   const { flop, first, last, stack, hero, sizes, steps, lastMine, allin } = tree;
@@ -607,44 +624,179 @@ export function flopJob(hand, exp, { held = [], offset = 0, menu = DEFAULT_MENU,
       ip: sizes[1],
       ...(exp.icm ? { icm: handIcm(exp.icm, hand, flop, [first, last], offset, game) } : {}),
       ...(exp.side_gains ? { side_gains: exp.side_gains } : {}),
+      ...(exp.seven_deuce ? { seven_deuce: exp.seven_deuce } : {}),
       positions: [hand.seats[first].pos, hand.seats[last].pos],
     },
   };
 }
 
-/** The game's payouts with the hand's own stacks and bounties, for the players
- *  `seats` on the flop, first to act first. The export has the game's: they
- *  price another hand's prizes, and the server refuses a flop played deeper
- *  than they are. Seats the hand did not have keep the game's, as before the
- *  flop, and the other tables stay as the game has them. The stacks of two
- *  players (`behind`; three players' are the spot's own) are rounded as
- *  `effective_stack` is: the shorter one may not be under it, and must have
- *  nothing left after an all-in, or their bounty would not be paid. */
-export function handIcm(icm, hand, flop, seats, offset, game) {
+/** The server level that checks a flop three players took. */
+export const THREE_LEVEL = 46;
+
+/** The hand with the side game its flop is solved with (`sideGains`, by the
+ *  hand's seats, or `prize`, what their own 7-2 wins): ODDS counts it as the
+ *  solve does. */
+export function withSideGame(hand, job) {
+  const { side_gains: gains, seven_deuce: seven } = job?.spot || {}, prize = prizeWith(seven, hand.cards);
+  return gains ? { ...hand, sideGains: gainsBySeat(gains, flopSeats(hand), hand.n) } : prize ? { ...hand, prize } : hand;
+}
+
+/** A job for a flop three players took (its spot has `ranges`). */
+export const isThreeJob = job => Array.isArray(job?.spot?.ranges);
+
+// The hand after a flop three players took, on each of THREE_MENUS: the seats
+// in the order they act, the hand's steps, and per menu the sizes with the
+// real ones on them. The three share one menu, so a real bet takes the place
+// of the street's size, and a street with real raises has those and no other.
+// A player who folds on the way is a branch of the same tree.
+function threeTree(hand) {
+  const flop = atTheFlop(hand);
+  if (!flop.players.includes(hand.hero)) return { skip: 'you had folded' };
+  const seat = flopSeats(hand, flop);
+  const stacks = seat.map(i => flop.behind[i]);
+  if (stacks.some(x => !(x > 0.01))) return { skip: '3 players saw the flop, one of them all-in before it' };
+  const hero = seat.indexOf(hand.hero);
+  const steps = [], bets = ['', '', ''], raises = [[], [], []], spent = [0, 0, 0], folded = [false, false, false];
+  let pot = flop.pot, allin = DEFAULT_ALLIN, lastMine = -1, most = 1;
+  const streets = [hand.flop, hand.turn, hand.river];
+  for (let st = 0; st < 3 && hand.board.length >= 3 + st; st++) {
+    if (st > 0) steps.push({ kind: 'card', card: hand.board[2 + st] });
+    const put = [0, 0, 0];
+    let times = 0;
+    for (const s of streets[st]) {
+      const w = seat.indexOf(s.p);
+      if (w < 0) continue;
+      const step = { kind: 'action', who: w, action: s.a };
+      if (s.a === 'bet' || s.a === 'raise') {
+        step.to = s.to;
+        const facing = Math.max(...put);
+        if (facing > 0) { raises[st].push(`${Math.max(1.01, s.to / facing).toFixed(2)}x`); times++; }
+        else bets[st] = String(Math.max(1, Math.round(s.to / pot * 100)));
+        // as for two players: a real bet of most of what can be won or lost
+        // that was not all-in turns off the rule that would make it one (more
+        // than anybody can call is an all-in with the rule and without)
+        const left = i => (folded[i] ? 0 : stacks[i] - spent[i]);
+        const stake = Math.min(left(w), Math.max(...[0, 1, 2].filter(i => i !== w).map(left)));
+        if (!s.allin && s.to < stake - 1e-6 && s.to >= stake * DEFAULT_ALLIN / 100) allin = 100;
+      }
+      if (s.a === 'fold') folded[w] = true;
+      if (s.to != null) put[w] = s.to;
+      if (w === hero) lastMine = steps.length;
+      steps.push(step);
+    }
+    most = Math.max(most, times);
+    put.forEach((x, w) => { spent[w] += x; });
+    pot += put.reduce((a, b) => a + b, 0);
+  }
+  const seen = new Set();
+  const menus = THREE_MENUS.map(menu => menu.map((m, st) => ({ bet: bets[st] || m.bet, raise: raises[st].length ? [...new Set(raises[st])].join(' ') : m.raise })))
+    .filter(m => { const key = JSON.stringify(m); return !seen.has(key) && seen.add(key); });
+  return { flop, seat, stacks, hero, menus, steps, lastMine, allin, raises: most };
+}
+
+/** Whether a hand checked before the flop (`pre`: what the check kept) saw a
+ *  flop of three that the server can solve, with something for the user to
+ *  decide on it. A session checked before THREE_LEVEL has no job for one. */
+export function threeOnFlop(hand, pre) {
+  if (!pre || pre.cut || !pre.end?.three || hand.board.length < 3 || atTheFlop(hand).players.length !== 3) return false;
+  const tree = threeTree(hand);
+  return !tree.skip && tree.lastMine >= 0;
+}
+
+function threeJob(hand, exp, { held, offset, game }) {
+  const tree = threeTree(hand);
+  if (tree.skip) return tree;
+  const { flop, seat, stacks, hero, menus, steps, lastMine, allin } = tree;
+  if (lastMine < 0) return { skip: 'you had nothing to decide after the flop' };
+  const mine = hand.cards.join('');
+  const ranges = [...exp.ranges];
+  const added = !((held[hand.hero + offset] || 0) >= ADDED_WEIGHT);
+  if (added) ranges[hero] = `${ranges[hero]},${mine}:${ADDED_WEIGHT}`;
+  return {
+    id: hand.id,
+    hero,
+    combo: mine,
+    added,
+    steps: steps.slice(0, lastMine + 1),
+    spot: {
+      board: hand.board.slice(0, 3).join(''),
+      ranges,
+      starting_pot: round(flop.pot),
+      stacks: stacks.map(round),
+      sizes: menus[0],
+      rake_pct: exp.rake_pct || 0,
+      rake_cap: exp.rake_cap || 0,
+      max_raises: tree.raises,
+      allin_threshold: allin,
+      add_allin: false,
+      ...(exp.icm ? { icm: handIcm(exp.icm, hand, flop, seat, offset, game) } : {}),
+      ...(exp.side_gains ? { side_gains: exp.side_gains } : {}),
+      seats: seat.map(i => hand.seats[i].pos),
+    },
+    leaner: menus.slice(1),
+  };
+}
+
+/** A hand's job as it would be made now. A three-player tree used to take a big
+ *  stack's bet for an all-in only when it was most of that stack, so a job kept
+ *  from then may leave the rule on for a bet that is most of what the others
+ *  have: the tree would end there, and the hand went on. */
+export const jobNow = (job, hand) => {
+  const allin = isThreeJob(job) && hand ? threeTree(hand).allin : null;
+  return allin ? { ...job, spot: { ...job.spot, allin_threshold: allin } } : job;
+};
+
+/** The spot a three-player flop was solved on: the job's, with the bet menu
+ *  the server had room for (`menu` of the result). */
+export function threeSpot(job, result) {
+  const sizes = [job.spot.sizes, ...(job.leaner || [])][result?.menu || 0] || job.spot.sizes;
+  return { ...job.spot, sizes };
+}
+
+/** How a three-player flop was solved, in sentences: what could be bet and
+ *  raised in it, and what a loss is measured against. '' for any other. */
+export function threeNote(job, result) {
+  if (!isThreeJob(job) || !result?.ok) return '';
+  const sizes = threeSpot(job, result).sizes;
+  const says = (s, i) => (s.bet ? `${s.bet}% on the ${['flop', 'turn', 'river'][i]}` : '');
+  const at = sizes.map((s, i) => (s.raise ? ['the flop', 'the turn', 'the river'][i] : '')).filter(Boolean);
+  const raise = at.length === 3 ? `every bet can be raised ${(job.spot.max_raises || 1) > 1 ? 'more than once' : 'once'}` : at.length ? `raises only on ${at.join(' and ')}` : 'no raises';
+  return `Three players took this flop, so it was solved with few sizes to keep it small: bets of ${sizes.map(says).filter(Boolean).join(', ')}, ${raise}. ` +
+    'With three players there is more than one equilibrium: a loss is what your play gives up against the one that was solved.';
+}
+
+// The game's payouts with the hand's own stacks and bounties. The export has
+// the game's: they price another hand's prizes, and the server refuses a flop
+// played deeper than they are. Seats the hand did not have keep the game's, as
+// before the flop, and the other tables stay as the game has them. The two
+// players' stacks are rounded as `effective_stack` is: the shorter one may not
+// be under it, and must have nothing left after an all-in, or their bounty
+// would not be paid. Three players' stacks are the spot's own, so `behind` is
+// for two (`seats`: the players on the flop, first to act first).
+function handIcm(icm, hand, flop, seats, offset, game) {
   const near = x => Math.round(x * 1e3) / 1e3;
   const folded = hand.seats.map((_, i) => i).filter(i => !seats.includes(i)).map(i => near(flop.behind[i]));
   const absent = Array.from({ length: offset }, (_, i) => gameStack(game, i));
   const out = {
     ...icm,
-    behind: seats.map(i => round(flop.behind[i])),
+    ...(seats.length === 2 ? { behind: seats.map(i => round(flop.behind[i])) } : {}),
     others: [...absent, ...folded, ...(game?.icm?.field || [])].filter(x => x > 1e-9),
   };
-  if (seats.length > 2) delete out.behind;
   if (icm.bounties && game?.icm?.bounties) {
-    const heads = headsOf(hand, game, offset), theirs = seats.map(i => i + offset);
+    const heads = headsOf(hand, game, offset), here = seats.map(i => i + offset);
     out.bounties = {
       ...icm.bounties,
-      seats: theirs.map(i => heads[i]),
-      elsewhere: heads.reduce((a, b, i) => (theirs.includes(i) ? a : a + b), game.icm.bounties.elsewhere || 0),
+      seats: here.map(i => heads[i]),
+      elsewhere: heads.reduce((a, b, i) => (here.includes(i) ? a : a + b), game.icm.bounties.elsewhere || 0),
     };
   }
   return out;
 }
 
-export const round = x => Math.round(x * 1e4) / 1e4;
+const round = x => Math.round(x * 1e4) / 1e4;
 
-/** What player `w` had put in after the flop before street `st`. */
-export function stackSpent(flop, seat, w, hand, st) {
+// What player `w` had put in after the flop before street `st`.
+function stackSpent(flop, seat, w, hand, st) {
   let spent = 0;
   const streets = [hand.flop, hand.turn, hand.river];
   for (let s = 0; s < st; s++) {
@@ -732,9 +884,12 @@ export function handScore(hand, pre, flop, skip) {
   else if (flop?.ok && flop.cut) {
     const c = flop.cut;
     tag = `checked to the ${STREET_NAME[c.street].toLowerCase()}`;
-    // (with three players on the flop the worker says which one it was)
-    why = c.who === 'other'
-      ? `${c.pos ? `${c.pos}'s` : "The other player's"} ${String(c.action || 'play').toLowerCase()} is one the solve hardly makes here (${Math.round((c.freq || 0) * 100)}% of the time), so nothing after it is solved.`
+    why = c.who === 'you'
+      ? `Your ${String(c.action || 'play').toLowerCase()} is a play the solve hardly makes here (${Math.round((c.freq || 0) * 100)}% of the time), so nobody was trained on what comes after it. Pricing it takes a second solve on the processor, which this three-player flop is too big for or GPU only rules out.`
+      : c.who === 'other' && c.pos
+      ? `${c.pos}'s ${String(c.action || 'play').toLowerCase()} is one the solve hardly makes here (${Math.round((c.freq || 0) * 100)}% of the time), so nothing after it is solved.`
+      : c.who === 'other'
+      ? `The other player's ${String(c.action || 'play').toLowerCase()} is one the solve hardly makes here (${Math.round((c.freq || 0) * 100)}% of the time), so nothing after it is solved.`
       : `The hand leaves the solved tree ${streetWord(c.street)}: ${c.why}.`;
   } else if (skip && hand.board.length >= 3) { tag = 'preflop only'; why = skip; }
   return { id: hand.id, lost, worst, decisions, tag, why, cut, waiting: false };

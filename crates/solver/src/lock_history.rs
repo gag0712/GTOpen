@@ -14,8 +14,9 @@
 //! still holds the value the edit left and refuses (clearing the history)
 //! when something else changed it in between.
 
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 
+use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::{
@@ -29,32 +30,29 @@ use crate::{
 pub(crate) type LockValue = Option<(Vec<f32>, String)>;
 
 /// Undo + redo entries kept at most.
-pub(crate) const MAX_EDITS: usize = 100;
+const MAX_EDITS: usize = 100;
 /// Bytes of lock data history may hold. A whole-tree profile compile on a big
 /// tree can exceed this on its own; it then lands without an undo entry and
 /// the older entries are dropped (they would no longer replay in order).
-pub(crate) const MAX_BYTES: usize = 256 << 20;
+const MAX_BYTES: usize = 256 << 20;
 
-/// `M`: the player model that is on, one for each of three players.
-pub(crate) struct LockEdit<M> {
+pub(crate) struct LockEdit {
     pub(crate) label: String,
     /// (node, before, after), sorted by node.
     pub(crate) changes: Vec<(u32, LockValue, LockValue)>,
-    /// Two models can play the old sizes alike and a new size differently.
-    pub(crate) models: [M; 2],
-    pub(crate) bytes: usize,
+    bytes: usize,
 }
 
 #[derive(Default)]
-pub struct LockHistory<M = Option<Arc<crate::query::PlayerModel>>> {
-    pub(crate) undo: Vec<LockEdit<M>>,
-    pub(crate) redo: Vec<LockEdit<M>>,
+pub struct LockHistory {
+    pub(crate) undo: Vec<LockEdit>,
+    pub(crate) redo: Vec<LockEdit>,
     /// Open edit: each touched node's value before its first change.
     pub(crate) journal: Option<HashMap<u32, LockValue>>,
 }
 
-impl<M> LockHistory<M> {
-    pub(crate) fn bytes(&self) -> usize {
+impl LockHistory {
+    fn bytes(&self) -> usize {
         self.undo.iter().chain(&self.redo).map(|e| e.bytes).sum()
     }
 
@@ -64,11 +62,32 @@ impl<M> LockHistory<M> {
     }
 
     /// Drop the oldest undo entries until both bounds hold.
-    pub(crate) fn trim(&mut self) {
+    fn trim(&mut self) {
         while !self.undo.is_empty()
             && (self.undo.len() + self.redo.len() > MAX_EDITS || self.bytes() > MAX_BYTES)
         {
             self.undo.remove(0);
+        }
+    }
+
+    /// Add a finished edit (its changes sorted by node); what was undone
+    /// before it can no longer be redone.
+    pub(crate) fn push(&mut self, label: String, changes: Vec<(u32, LockValue, LockValue)>) {
+        let bytes = label.len()
+            + changes
+                .iter()
+                .map(|(_, b, a)| value_bytes(b) + value_bytes(a))
+                .sum::<usize>();
+        self.redo.clear();
+        if bytes > MAX_BYTES {
+            self.undo.clear();
+        } else {
+            self.undo.push(LockEdit {
+                label,
+                changes,
+                bytes,
+            });
+            self.trim();
         }
     }
 }
@@ -84,6 +103,9 @@ pub struct LockHistoryView {
     pub profile_players: Vec<usize>,
     /// Locked nodes in total (manual and profile).
     pub locked_nodes: usize,
+    /// A lock has changed since the last round: what the solve shows is from
+    /// before that.
+    pub locks_moved: bool,
 }
 
 /// One locked decision, for the UI's list of locks.
@@ -97,7 +119,8 @@ pub struct LockView {
     pub label: String,
     /// The actions taken to get there ("Check", "Bet 4.25 (50%)", a card).
     pub line: Vec<String>,
-    /// 0 = OOP, 1 = IP: whose decision it is.
+    /// Whose decision it is, in the order the players act (0 = OOP, 1 = IP
+    /// with two).
     pub player: u8,
     pub street: u8,
     /// "manual": set by the user. "kept": frozen as solved because it leads
@@ -117,9 +140,23 @@ pub struct LocksView {
     pub locks: Vec<LockView>,
     /// Decisions locked by a player profile, for [OOP, IP].
     pub profile: [usize; 2],
+    /// Another text for any other play locked, a player profile's included.
+    pub print: String,
 }
 
-pub(crate) fn value_bytes(v: &LockValue) -> usize {
+/// Another number for other locks (or for the same in another tree), in
+/// whatever order they come. `locks`: node and strategy.
+pub fn locks_print<'a>(locks: impl ParallelIterator<Item = (&'a u32, &'a Vec<f32>)>) -> u64 {
+    let one = |(node, play): (&u32, &Vec<f32>)| {
+        let start = 0xcbf2_9ce4_8422_2325 ^ *node as u64;
+        play.iter().fold(start, |h, x| {
+            (h ^ x.to_bits() as u64).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    };
+    locks.map(one).reduce(|| 0, u64::wrapping_add)
+}
+
+fn value_bytes(v: &LockValue) -> usize {
     v.as_ref().map_or(0, |(s, l)| s.len() * 4 + l.len())
 }
 
@@ -209,13 +246,11 @@ impl Solver {
             return edit(self).map(|(r, _)| r);
         }
         self.lock_history.journal = Some(HashMap::new());
-        let model = self.model.clone();
         let out = edit(self);
         let journal = self.lock_history.journal.take().unwrap_or_default();
         let (result, label) = match out {
             Ok(x) => x,
             Err(e) => {
-                self.model = model;
                 if !journal.is_empty() {
                     for (idx, before) in journal {
                         self.restore_lock(idx, before);
@@ -230,28 +265,11 @@ impl Solver {
             .filter(|(idx, before)| !self.lock_holds(*idx, before))
             .map(|(idx, before)| (idx, before, self.lock_value(idx)))
             .collect();
-        if changes.is_empty() && model == self.model {
+        if changes.is_empty() {
             return Ok(result);
         }
         changes.sort_unstable_by_key(|c| c.0);
-        let bytes = label.len()
-            + changes
-                .iter()
-                .map(|(_, b, a)| value_bytes(b) + value_bytes(a))
-                .sum::<usize>();
-        let h = &mut self.lock_history;
-        h.redo.clear();
-        if bytes > MAX_BYTES {
-            h.undo.clear();
-        } else {
-            h.undo.push(LockEdit {
-                label,
-                changes,
-                models: [model, self.model.clone()],
-                bytes,
-            });
-            h.trim();
-        }
+        self.lock_history.push(label, changes);
         Ok(result)
     }
 
@@ -277,13 +295,12 @@ impl Solver {
             .changes
             .iter()
             .all(|(idx, before, after)| self.lock_holds(*idx, if undo { after } else { before }));
-        if !current_ok || self.model != edit.models[usize::from(undo)] {
+        if !current_ok {
             self.lock_history.clear();
             return Err("locks changed outside the edit history since this edit; \
                         the history has been cleared"
                 .to_string());
         }
-        self.model = edit.models[usize::from(!undo)].clone();
         for (idx, before, after) in &edit.changes {
             self.restore_lock(*idx, if undo { before.clone() } else { after.clone() });
         }
@@ -311,13 +328,14 @@ impl Solver {
             redo: h.redo.iter().rev().map(|e| e.label.clone()).collect(),
             profile_players: (0..2).filter(|&p| profile[p]).collect(),
             locked_nodes: self.locks.len(),
+            locks_moved: self.locks_moved,
         }
     }
 
     /// The path from the root to node `target`. Nodes are numbered parent
     /// first, then each child's whole subtree in turn, so the way down is
     /// always the child with the largest index not above the target.
-    pub(crate) fn path_to_node(&self, target: u32) -> Option<Vec<PathStep>> {
+    fn path_to_node(&self, target: u32) -> Option<Vec<PathStep>> {
         let tree = &self.spot.tree;
         let mut idx = 0u32;
         let mut path = Vec::new();
@@ -442,7 +460,11 @@ impl Solver {
                 }
             })
             .collect();
-        LocksView { locks, profile }
+        LocksView {
+            locks,
+            profile,
+            print: format!("{:x}", locks_print(self.locks.par_iter())),
+        }
     }
 
     /// Remove every lock and running fit. Returns how many locks went. Call

@@ -8,13 +8,13 @@ import { runoutMapShows, lineColors, lineStreets, runoutPath } from '../web/js/h
 
 // ----- where there is a map -----
 const at = (street, node_type = 'action', players = 2) => ({ street, node_type, players: Array(players).fill({}) });
-assert.ok(runoutMapShows(at(0), 65) && runoutMapShows(at(1), 66));
-assert.ok(runoutMapShows(at(1, 'chance'), 65) && runoutMapShows(at(2, 'chance'), 65), 'the river is still to come there');
-assert.ok(!runoutMapShows(at(2), 65), 'the river is out');
-assert.ok(!runoutMapShows(at(1, 'terminal_fold'), 65));
-assert.ok(!runoutMapShows(at(0, 'action', 3), 65) && !runoutMapShows(at(0, 'action', 4), 65), 'two players only');
+assert.ok(runoutMapShows(at(0), 79) && runoutMapShows(at(1), 80));
+assert.ok(runoutMapShows(at(1, 'chance'), 79) && runoutMapShows(at(2, 'chance'), 79), 'the river is still to come there');
+assert.ok(!runoutMapShows(at(2), 79), 'the river is out');
+assert.ok(!runoutMapShows(at(1, 'terminal_fold'), 79));
+assert.ok(!runoutMapShows(at(0, 'action', 3), 79) && !runoutMapShows(at(0, 'action', 4), 79), 'two players only');
 assert.ok(!runoutMapShows(at(0), 58) && !runoutMapShows(at(0), 0) && !runoutMapShows(at(0), null), 'an older server has none');
-assert.ok(!runoutMapShows(null, 65));
+assert.ok(!runoutMapShows(null, 79));
 
 // ----- a line, and where a click on it goes -----
 const [CALLED, FOLDED, ALLIN] = [
@@ -68,6 +68,7 @@ const server = {};
 globalThis.fetch = async (url, opt = {}) => {
   const what = String(url).replace(/^.*\/api\//, ''), body = opt.body ? JSON.parse(opt.body) : null;
   if (what === 'version') return reply(200, { server_level: server.level });
+  if (what === 'kept') return reply(200, null);
   if (what === 'node') return reply(200, server.node(body.path));
   if (what === 'locks') return reply(200, []);
   if (what === 'locks/list') return reply(200, { locks: [], profile: [0, 0] });
@@ -85,7 +86,7 @@ const settled = b => until('a map or a word about it', () => b.runouts.el && !b.
 
 /** Browse on a new page. `over`: what the server does differently. */
 async function open(over = {}) {
-  Object.assign(server, { level: 65, node: () => node(0), answer: body => reply(200, map(body.hand)), asked: [] }, over);
+  Object.assign(server, { level: 79, node: () => node(0), answer: body => reply(200, map(body.hand)), asked: [] }, over);
   document.body.innerHTML = HTML;
   const id = x => document.getElementById(x);
   const b = new Browser({
@@ -116,7 +117,7 @@ assert.equal(server.asked.length, 0);
 b.selectCell(0, 1);
 assert.ok(!shown(), 'the hand is let go');
 for (const [why, over] of [
-  ['an older server', { level: 64 }], ['the river is out', { node: () => node(2) }], ['the hand is over', { node: () => node(1, { node_type: 'terminal_fold', player: null, actions: [] }) }],
+  ['an older server', { level: 78 }], ['the river is out', { node: () => node(2) }], ['the hand is over', { node: () => node(1, { node_type: 'terminal_fold', player: null, actions: [] }) }],
   ['three players', { node: () => node(0, { players: [0, 1, 2].map(() => node(0).players[0]), put: [5, 5, 5], live: [true, true, true] }) }],
   ['four players', { node: () => node(0, { players: [0, 1, 2, 3].map(() => node(0).players[0]), put: [5, 5, 5, 5], live: [true, true, true, true] }) }],
 ]) {

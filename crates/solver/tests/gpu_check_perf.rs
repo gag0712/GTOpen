@@ -1,5 +1,5 @@
 //! Frozen first-call and steady-state GPU accuracy-check benchmark.
-#![cfg(feature = "gpu")]
+#![cfg(feature = "card")]
 use std::{sync::Arc, time::Instant};
 
 use solver::{

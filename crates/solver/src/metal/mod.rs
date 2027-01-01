@@ -1,4 +1,5 @@
-//! Heads-up postflop solving on an Apple silicon GPU (feature `metal`).
+//! Postflop solving on an Apple silicon GPU (feature `metal`): two players here,
+//! three in `three`.
 //!
 //! The same level-synchronous CFR as the CUDA engine, on the same plan
 //! (`gpu/plan.rs`), with a smaller host side: 32-bit arenas in memory the CPU
@@ -11,11 +12,12 @@
 //! that runs for seconds, and the screen is drawn between them.
 
 mod device;
-pub(crate) use device::untouched_bytes;
+pub mod preflop;
 // Shared with the CUDA engine, which has uses for all of it.
 #[allow(dead_code, clippy::needless_range_loop)]
 #[path = "../gpu/plan.rs"]
 pub(crate) mod plan;
+pub mod three;
 
 use std::{
     sync::Mutex,
@@ -29,11 +31,21 @@ use self::{
     plan::{GpuPlan, PlanOptions},
 };
 use crate::{
+    best_response::left_to_gain_by_card,
     cfr::{Algorithm, Discounts, Solver},
     game::Spot,
+    seven_deuce::HandPrize,
     store::Store,
     tree::{KIND_ACTION, NO_DATA},
 };
+
+const SOURCE: &str = include_str!("kernels.metal");
+
+/// The same with the seven-deuce prize, for a spot where somebody can win it.
+const WITH_PRIZE: &str = concat!(
+    "#define SEVEN_DEUCE\n#line 1\n",
+    include_str!("kernels.metal")
+);
 
 /// Threads that share one node. A multiple of the 32 lanes of an Apple
 /// simdgroup; `Device::kernel` rounds it to what the pipeline reports.
@@ -51,13 +63,12 @@ const BUFFER_WORK: u64 = 60_000_000;
 /// Command buffers in flight before the caller waits for the oldest.
 const MAX_PENDING: usize = 16;
 
-/// Share of the memory that macOS can still give this program that a solve may
-/// take, as for the CPU's solves (`mem_cap_of` in the server).
-const SHARE: f64 = 0.8;
+/// Memory left to the rest of the machine, in bytes.
+const MARGIN: u64 = 2_000_000_000;
 
-/// The least `tree_work` that goes to the GPU. On an M1 Max (2026-12-30) a river
-/// of 210,000 had nothing to gain (0.44 ms a round against 0.59, and more than
-/// 20 ms to start), a turn of 850,000 took about half the time.
+/// The least `tree_work` that goes to the GPU. On a quiet M1 Max a river of
+/// 210,000 has nothing to gain (0.44 ms a round against 0.34 on the processor,
+/// and 20 ms to start), a turn of 850,000 has (0.64 against 1.1).
 /// `tools/metal_bench.sh` measures it.
 const WORTHWHILE: u64 = 500_000;
 
@@ -113,6 +124,12 @@ struct Tables {
     nh: [u32; 2],
     nh_max: u32,
     pad: u32,
+    /// Only with the seven-deuce prize: `PrizeTables`, and what is paid.
+    sevens: [u64; 2],
+    fold_sevens: [u64; 2],
+    show_sevens: [u64; 2],
+    gain: f32,
+    pay: f32,
 }
 
 /// `Args` in kernels.metal.
@@ -208,13 +225,13 @@ struct Level {
 }
 
 /// GPU memory a solve may take now, in bytes: what macOS recommends for the
-/// GPU, and no more than a share of what this program can still have (`sysmem`).
+/// GPU, and no more than is not in use, less a margin for everything else.
 /// None without an Apple silicon GPU.
 pub fn budget() -> Option<u64> {
     static WORKING_SET: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-    let most = (*WORKING_SET.get_or_init(|| Device::open().ok().map(|d| d.working_set())))?;
-    let free = crate::sysmem::avail_mem_beside_mb();
-    Some(free.map_or(most, |mb| most.min((mb * SHARE * 1024.0 * 1024.0) as u64)))
+    let most = (*WORKING_SET.get_or_init(|| Device::open(SOURCE).ok().map(|d| d.working_set())))?;
+    let free = crate::sysmem::idle_bytes().unwrap_or(most);
+    Some(most.min(free.saturating_sub(MARGIN)))
 }
 
 /// What the CPU's copy of a solve will still take of the memory that is free, in
@@ -222,13 +239,18 @@ pub fn budget() -> Option<u64> {
 /// into them, in the same memory. The count of rounds does not tell: a solve
 /// that starts anew after a lock has its arenas there already, and so has a new
 /// solver that got the memory of the one before it, cleared.
-pub fn copy_to_come(solver: &Solver) -> u64 {
-    let arenas = solver.regrets.iter().chain(&solver.strat);
+pub fn copy_to_come(regrets: &[Store], strat: &[Store]) -> u64 {
+    let arenas = regrets.iter().chain(strat);
     arenas.map(Store::untouched_bytes).sum()
 }
 
 /// When the last solver here was dropped.
 static GONE: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// A solver has just been dropped.
+fn gone() {
+    *GONE.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+}
 
 /// How long macOS may count a dropped solver's memory as used: 1.5 seconds
 /// were seen with 3 GB.
@@ -251,16 +273,21 @@ fn room_for(
     }
 }
 
+/// The bytes a solve in the app may take that needs `need`: what is free now or
+/// in a moment, less `copy`, what the CPU's copy will still take of it.
+fn app_room(need: u64, copy: u64) -> Option<u64> {
+    let gone = *GONE.lock().unwrap_or_else(|p| p.into_inner());
+    Some(room_for(need + copy, gone, budget)?.saturating_sub(copy))
+}
+
+/// `app_room` for a solver that is made: its arenas are the copy.
+pub fn room_to_solve(regrets: &[Store], strat: &[Store], need: u64) -> Option<u64> {
+    app_room(need, copy_to_come(regrets, strat))
+}
+
 /// Whether a tree is big enough for the GPU to be the faster engine.
 pub fn worthwhile(spot: &Spot) -> bool {
     tree_work(spot) >= WORTHWHILE
-}
-
-/// Why the CPU engine has to solve this spot, if it has to: a game that the
-/// kernels do not know.
-pub fn not_covered(spot: &Spot) -> Option<&'static str> {
-    let prize = spot.prize.as_ref().is_some_and(|z| z.in_play());
-    prize.then_some("the seven-deuce prize runs on the CPU")
 }
 
 /// Hands a round looks at: nodes times both ranges.
@@ -306,7 +333,7 @@ impl MetalSolver {
         } else if solver.rnr_active().is_some() {
             Some("trust in a player model below 100% runs on the CPU")
         } else {
-            not_covered(&solver.spot)
+            None
         }
     }
 
@@ -318,11 +345,17 @@ impl MetalSolver {
     /// free now (`budget`), or in a moment (`room_for`), less what the CPU's
     /// copy will still take of it.
     pub fn for_solve(solver: &Solver) -> Result<MetalSolver, String> {
-        let copy = copy_to_come(solver);
-        MetalSolver::within(solver, |need| {
-            let gone = *GONE.lock().unwrap_or_else(|p| p.into_inner());
-            Some(room_for(need + copy, gone, budget)?.saturating_sub(copy))
-        })
+        let copy = copy_to_come(&solver.regrets, &solver.strat);
+        MetalSolver::within(solver, |need| app_room(need, copy))
+    }
+
+    /// The bytes of GPU buffers a solve of this tree holds (`bytes`). This lays
+    /// the whole solve out to count them: `Spot::vram_estimate_bytes` is the
+    /// quick guess, on the high side.
+    pub fn need(solver: &Solver) -> u64 {
+        let iso = solver.use_isomorphism;
+        let plan = GpuPlan::build_with(&solver.spot, iso, &PlanOptions::default());
+        buffer_bytes(&plan, solver)
     }
 
     /// Refuses a solve that needs more than `budget` bytes of GPU buffers, or
@@ -339,12 +372,11 @@ impl MetalSolver {
         if let Some(why) = MetalSolver::unsupported(solver) {
             return Err(why.into());
         }
-        let device = Device::open()?;
         let spot = &*solver.spot;
+        let prize = spot.prize.as_ref().filter(|z| z.in_play());
+        let device = Device::open(if prize.is_some() { WITH_PRIZE } else { SOURCE })?;
         let plan = GpuPlan::build_with(spot, solver.use_isomorphism, &PlanOptions::default());
-        let arenas = 2 * (plan.arena_elements[0] + plan.arena_elements[1]) as u64 * 4;
-        let locks: u64 = solver.locks.values().map(|s| s.len() as u64 * 4).sum();
-        let bytes = arenas + plan.staging_bytes() + river_bytes(&plan) + plan.table_bytes() + locks;
+        let bytes = buffer_bytes(&plan, solver);
         let room = room(bytes)
             .ok_or("no Apple silicon GPU")?
             .min(device.working_set());
@@ -446,6 +478,13 @@ impl MetalSolver {
             t.riv_bounds[p] = put(device.upload(&r.bounds))?;
             t.riv_card_off[p] = put(device.upload(&r.card_off))?;
             t.riv_card_hand[p] = put(device.upload(&r.card_hand))?;
+            if let Some(prize) = prize {
+                let z = PrizeTables::new(&plan, prize, p);
+                t.sevens[p] = put(device.upload(&z.sevens))?;
+                t.fold_sevens[p] = put(device.upload(&z.fold))?;
+                t.show_sevens[p] = put(device.upload(&z.show))?;
+                (t.gain, t.pay) = (prize.gain as f32, prize.pay as f32);
+            }
         }
 
         // a decision with one action has no entries in the arenas
@@ -635,9 +674,7 @@ impl MetalSolver {
         } else {
             (value(0, 0) + value(1, 0)) / 2.0
         };
-        // Rounding can make a hair less than nothing of a play that nobody can
-        // improve on, and the server says "stopped" with a number under zero.
-        Ok(if gain < 0.0 { 0.0 } else { gain })
+        left_to_gain_by_card(gain, &solver.spot.tree.config)
     }
 
     /// Copy regrets and averages into the CPU solver.
@@ -753,6 +790,15 @@ fn hands_by_card(masks: &[u64]) -> (Vec<u32>, Vec<u32>) {
     (off, idx)
 }
 
+/// Bytes of GPU buffers a solve laid out as `plan` holds.
+fn buffer_bytes(plan: &GpuPlan, solver: &Solver) -> u64 {
+    let arenas = 2 * (plan.arena_elements[0] + plan.arena_elements[1]) as u64 * 4;
+    let locks: u64 = solver.locks.values().map(|s| s.len() as u64 * 4).sum();
+    let prize = solver.spot.prize.as_ref().filter(|z| z.in_play());
+    let prizes = prize.map_or(0, |_| prize_bytes(plan));
+    arenas + plan.staging_bytes() + river_bytes(plan) + plan.table_bytes() + locks + prizes
+}
+
 /// Bytes of the padded river tables beyond what `GpuPlan::table_bytes` counts.
 fn river_bytes(plan: &GpuPlan) -> u64 {
     let padded = |p: usize| (plan.num_slots * plan.nh[p] * 5) as u64 * 4;
@@ -761,7 +807,7 @@ fn river_bytes(plan: &GpuPlan) -> u64 {
 
 impl Drop for MetalSolver {
     fn drop(&mut self) {
-        *GONE.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+        gone();
     }
 }
 
@@ -809,6 +855,70 @@ impl RiverTables {
         }
         r
     }
+}
+
+/// Who wins the seven-deuce prize from whom: a word for each hand of a player,
+/// with a bit for each 7-2 of the other player that beats it, and `OWN` when the
+/// hand wins the prize itself.
+struct PrizeTables {
+    /// The other player's 7-2s in the order of their bits, then zeros up to 16.
+    sevens: Vec<u32>,
+    /// nh, for a fold: every 7-2 that can be out there beside the hand.
+    fold: Vec<u32>,
+    /// nh per river, in the order of `RiverTables::idx`: those that are better.
+    show: Vec<u32>,
+}
+
+/// As in kernels.metal.
+const OWN: u32 = 1 << 16;
+
+impl PrizeTables {
+    fn new(plan: &GpuPlan, prize: &HandPrize, p: usize) -> PrizeTables {
+        let (o, nh) = (1 - p, plan.nh[p]);
+        let wins = |p: usize, i: usize| prize.pair(p, i, 0, p) > 0.0;
+        let mut sevens: Vec<u32> = (0..plan.nh[o] as u32)
+            .filter(|&j| wins(o, j as usize))
+            .collect();
+        let fold: Vec<u32> = (0..nh)
+            .map(|i| {
+                let mut word = if wins(p, i) { OWN } else { 0 };
+                for (bit, &j) in sevens.iter().enumerate() {
+                    if plan.hand_mask[p][i] & plan.hand_mask[o][j as usize] == 0 {
+                        word |= 1 << bit;
+                    }
+                }
+                word
+            })
+            .collect();
+        let mut show = vec![0; plan.num_slots * nh];
+        for (s, words) in show.chunks_mut(nh).enumerate() {
+            let sorted = |p: usize| {
+                let (off, cnt) = (plan.riv_off[p][s] as usize, plan.riv_cnt[p][s] as usize);
+                off..off + cnt
+            };
+            let theirs = &plan.riv_sorted_idx[o][sorted(o)];
+            for (bit, seven) in sevens.iter().enumerate() {
+                // (it is not among them when the board has one of its cards)
+                if let Some(at) = theirs.iter().position(|j| j == seven) {
+                    let weaker = plan.riv_rank_bounds[o][sorted(o)][at] & 0xffff;
+                    for word in &mut words[..weaker as usize] {
+                        *word |= 1 << bit;
+                    }
+                }
+            }
+            for (word, &i) in words.iter_mut().zip(&plan.riv_sorted_idx[p][sorted(p)]) {
+                *word = (*word | OWN) & fold[i as usize];
+            }
+        }
+        sevens.resize(16, 0);
+        PrizeTables { sevens, fold, show }
+    }
+}
+
+/// Bytes of the `PrizeTables` of both players.
+fn prize_bytes(plan: &GpuPlan) -> u64 {
+    let words = |p: usize| 16 + plan.nh[p] * (1 + plan.num_slots);
+    (words(0) + words(1)) as u64 * 4
 }
 
 /// Fill a GPU arena from the CPU solver's store.
@@ -864,9 +974,10 @@ mod tests {
         };
         let mut s = Solver::new(std::sync::Arc::new(Spot::new(config).unwrap()));
         assert!(s.arena_bytes() > 1 << 20);
+        let to_come = |s: &Solver| copy_to_come(&s.regrets, &s.strat);
         // the first thing a GPU's solver does with them (`read_arena`)
         assert!(s.regrets.iter().chain(&s.strat).all(Store::is_blank));
-        assert_eq!(copy_to_come(&s), 0);
+        assert_eq!(to_come(&s), 0);
         for _ in 0..=crate::warm::WARM_CLOCK {
             s.iterate();
         }
@@ -874,7 +985,7 @@ mod tests {
         s.lock_node(&[], freeze, "root".into()).unwrap();
         s.restart_after_locks(s.iteration);
         assert_eq!(s.iteration, crate::warm::WARM_CLOCK);
-        assert_eq!(copy_to_come(&s), 0);
+        assert_eq!(to_come(&s), 0);
     }
 
     #[test]

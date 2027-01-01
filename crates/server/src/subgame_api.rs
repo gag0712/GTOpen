@@ -23,8 +23,8 @@ use solver::{
 };
 
 use crate::{
-    bad_request, browse_lock, lock_unpoisoned, mem_cap_beside_mb, mem_cap_is_manual, panic_msg,
-    resize, session_solver, share, why, ApiError, AppState, HistoryPoint, TrustSweep,
+    bad_request, browse_lock, lock_unpoisoned, mem_cap_is_manual, mem_cap_mb, panic_msg, resize,
+    session_solver, share, why, ApiError, AppState, HistoryPoint, TrustSweep,
 };
 
 pub(super) fn routes() -> Router<Arc<AppState>> {
@@ -148,18 +148,19 @@ fn busy() -> ApiError {
 /// arrived before the worker started. Do not hold a session lock in an edit.
 pub(super) async fn edit<T: Send + 'static>(
     state: &Arc<AppState>,
+    solver: Arc<Mutex<Solver>>,
     change: impl FnOnce(&mut Solver) -> Result<T, String> + Send + 'static,
 ) -> Result<T, ApiError> {
-    edit_if_changed(state, move |s| change(s).map(|value| (value, true))).await
+    edit_if_changed(state, solver, move |s| change(s).map(|value| (value, true))).await
 }
 
 /// Stepping an empty lock history succeeds without changing any strategies.
 /// A no-op keeps the previous refinement and the lock generation intact.
 pub(super) async fn edit_if_changed<T: Send + 'static>(
     state: &Arc<AppState>,
+    solver: Arc<Mutex<Solver>>,
     change: impl FnOnce(&mut Solver) -> Result<(T, bool), String> + Send + 'static,
 ) -> Result<T, ApiError> {
-    let (solver, generation) = session_solver(state)?;
     let app = state.clone();
     tokio::task::spawn_blocking(move || {
         let mut s = browse_lock(&solver);
@@ -176,10 +177,10 @@ pub(super) async fn edit_if_changed<T: Send + 'static>(
             *job = Job::default();
         }
         drop(st);
-        // Release `solver` before `note_lock_edit` locks `app.session` to keep
+        // Release `solver` before `locks_changed` locks `app.session` to keep
         // the server's canonical `session -> solver -> status -> resize` order.
         drop(s);
-        crate::note_lock_edit(&app, &generation);
+
         Ok(value)
     })
     .await
@@ -244,7 +245,10 @@ async fn look(
             };
             let rare = s.step_under(&req.path, LEFTOVERS, false);
             let hands = rare.map_err(bad_request)?;
-            (look, hands.map(|rare| why::leftover_hands(&s, &rare)))
+            (
+                look,
+                hands.map(|rare| why::leftover_hands(&why::name_of(&s, rare.player), &rare)),
+            )
         };
         let mut pct = 0.0;
         for part in look.parts() {
@@ -306,7 +310,7 @@ fn launch(app: Arc<AppState>, req: Request) -> Result<Info, ApiError> {
     app.why.forget_aside();
     app.resize.forget();
     let mut s = lock_unpoisoned(&session.solver);
-    let mut room = (mem_cap_beside_mb() * 1e6) as u64;
+    let mut room = (mem_cap_mb() * 1e6) as u64;
     if mem_cap_is_manual() {
         let st = lock_unpoisoned(&app.status);
         let retained = lock_unpoisoned(&st.subgame.undo)
@@ -350,7 +354,7 @@ fn launch(app: Arc<AppState>, req: Request) -> Result<Info, ApiError> {
                 || stop.load(Ordering::Relaxed) || app.discard_solve.load(Ordering::Relaxed);
             let run = || -> Result<(), String> {
                 // No session/status/solver locks while the pool stands down.
-                share::make_way(&app);
+                crate::share::make_way(&app);
                 if stopped() {
                     return Ok(());
                 }
@@ -764,7 +768,8 @@ mod tests {
         let s = lock_unpoisoned(&session);
         assert!(rare(&s).is_none());
         let step = s.step_under(&[PathStep::Action { index: 0 }], LEFTOVERS, true);
-        let said = why::leftover_hands(&s, &step.unwrap().unwrap());
+        let step = step.unwrap().unwrap();
+        let said = why::leftover_hands(&why::name_of(&s, step.player), &step);
         assert!(
             said.starts_with("OOP takes \"Check\" on the turn only 0.4% of the time, so the hands"),
             "{said}"
@@ -960,7 +965,7 @@ mod tests {
         assert!(send(&app, "/api/resize", ask.clone()).await["id"].as_u64() > Some(0));
         send(&app, START, long_run()).await;
         assert_eq!(read(&app, "/api/resize").await["id"], 0);
-        assert_eq!(state.resize.held_mb(), 0.0);
+        assert!(!state.resize.running());
         let refused = call(&app, "/api/resize", Some(ask.clone()), StatusCode::CONFLICT).await;
         assert!(refused.as_str().unwrap().contains("A solve is running"));
         send(&app, STOP, json!({})).await;

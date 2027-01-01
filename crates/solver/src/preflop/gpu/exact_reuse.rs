@@ -50,13 +50,14 @@ pub(super) fn rewritten(kernels: &str, reuse: &str, unrolled: bool) -> Result<St
     Ok([base.as_str(), &cdf, &terminal, &lf(reuse)].join("\n"))
 }
 impl PreflopGpu {
+    /// Shared evaluation: one value for all seats that look at the same ranges.
     pub(super) fn exact_reuse_compatible(&self) -> bool {
-        self.sp_nterms == 0 && self.compact_cdf_compatible()
+        self.compact_rows() && self.sp_nterms == 0
     }
 
-    // The ordinary packed kernels can also price side pots. The kernels
-    // that share identical reaches across slots or seats still cannot.
-    pub(super) fn compact_cdf_compatible(&self) -> bool {
+    /// Tables of the sample deals that hold what is read, a row for each range:
+    /// what `static_cdf::ordinary` can pack.
+    pub(super) fn compact_rows(&self) -> bool {
         #[cfg(feature = "preflop-research")]
         if self.research.is_some()
             || self.research_cv.is_some()
@@ -77,7 +78,6 @@ impl PreflopGpu {
             && self.use_mw_normalized
             && self.use_mw_prepared
             && self.use_mw_compact != 0
-            && self.use_tw == 0
     }
     #[cfg(feature = "preflop-research")]
     pub fn enable_research_exact_cdf_reuse(&mut self) -> Result<(), String> {
@@ -119,27 +119,7 @@ impl PreflopGpu {
         } else {
             source
         };
-        let (major, minor) = self._ctx.compute_capability().map_err(e)?;
-        let arch: &'static str = Box::leak(format!("compute_{major}{minor}").into_boxed_str());
-        static PTX: [std::sync::OnceLock<Result<crate::device::nvrtc::Ptx, String>>; 4] = [
-            std::sync::OnceLock::new(),
-            std::sync::OnceLock::new(),
-            std::sync::OnceLock::new(),
-            std::sync::OnceLock::new(),
-        ];
-        let ptx = PTX[2 * unrolled as usize + narrow as usize]
-            .get_or_init(|| {
-                crate::device::nvrtc::compile_ptx_with_opts(
-                    source,
-                    crate::device::nvrtc::CompileOptions {
-                        arch: Some(arch),
-                        ..Default::default()
-                    },
-                )
-                .map_err(e)
-            })
-            .clone()?;
-        let module = self._ctx.load_module(ptx).map_err(e)?;
+        let module = crate::gpu::programs::module(&self._ctx, source)?;
         let r = ExactReuse {
             classify: module.load_function("pf_exact_reuse_classify").map_err(e)?,
             cdf: module.load_function("pf_exact_reuse_cdf").map_err(e)?,

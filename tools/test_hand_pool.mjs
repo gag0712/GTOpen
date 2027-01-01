@@ -66,16 +66,6 @@ is(c, 'squeeze', 1, 3);
 is(c, 'foldSqueeze', 2, 3);
 is(c, 'foldThree', 0, 1);
 is(c, 'threebet', 0, 1);      // CO called the open
-// CO opens, the button 3-bets, CO 4-bets, the button folds: a 4-bet the button could still play
-// against. One of a quarter of the stack or more, or with less than 80 bb in play, is not counted,
-// nor is what anybody but the 3-bettor does
-const four = (to, more) => them(hand(0, [...folds(0, 1), [2, 'raise', 2.5], [3, 'raise', 8], [4, 'fold'], [5, 'fold'], [2, 'raise', to], [3, 'fold']], more));
-is(four(20), 'foldFour', 1, 1);
-is(four(20), 'foldThree', 0, 1);
-is(four(25), 'foldFour', 0, 0);
-is(four(18, { seats: POS.map((pos, i) => ({ pos, stack: i === 2 ? 79 : 100 })) }), 'foldFour', 0, 0);
-c = them(hand(0, [...folds(0, 1), [2, 'raise', 2.5], [3, 'raise', 8], [4, 'fold'], [5, 'raise', 20], [2, 'fold'], [3, 'call', 20]]));
-is(c, 'foldFour', 0, 1);      // the button calls the big blind's cold 4-bet
 
 // --- after it: CO raised, the big blind called ---
 const call = [...folds(0, 1), [2, 'raise', 2.5], ...folds(3, 4), [5, 'call', 2.5]];
@@ -117,19 +107,9 @@ is(c, 'fold0', 1, 1);
 is(c, 'raiseBet', 0, 0);
 is(c, 'size_big', 1, 1);
 assert.deepEqual(c.faced.map(([, x]) => +x.toFixed(3)), [+(10 / 5.5 * 0.5).toFixed(3)]);
-// with a third player in the pot it is folded to as a bigger one, as a model in a spot for
-// three does: 1.8 times on the flop, 2.5 on the turn, 2.8 on the river. Once one of the three
-// has folded it is the bet it is
-const three = [[0, 'fold'], [1, 'fold'], [2, 'raise', 2.5], [3, 'call', 2.5], [4, 'fold'], [5, 'call', 2.5]];
-c = them(hand(0, three, { flop: [[5, 'bet', 4], [2, 'fold'], [3, 'call', 4]] }));
-assert.deepEqual(c.faced.map(([, x, f]) => [+x.toFixed(3), f]), [[0.9, 1], [0.5, 0]]);
-c = them(hand(0, three, {
-  flop: [[5, 'check'], [2, 'check'], [3, 'check']],
-  turn: [[5, 'bet', 4], [2, 'call', 4], [3, 'call', 4]],
-  river: [[5, 'bet', 10], [2, 'call', 10], [3, 'fold']],
-}));
-assert.deepEqual(c.faced.map(([k, x, f]) => [k, +x.toFixed(3), f]), [[1, 1.25, 0], [1, 1.25, 0], [2, 1.4, 0], [2, 1.4, 1]]);
-is(c, 'size_half', 1, 4);     // the rows of the table go by the bet as it was: half the pot
+// with a third player in the pot it is folded to as one twice as big
+c = them(hand(0, [[0, 'fold'], [1, 'fold'], [2, 'raise', 2.5], [3, 'call', 2.5], [4, 'fold'], [5, 'call', 2.5]], { flop: [[5, 'bet', 4], [2, 'fold'], [3, 'call', 4]] }));
+assert.deepEqual(c.faced.map(([, x, f]) => [+x.toFixed(3), f]), [[1, 1], [0.5, 0]]);
 // the same after a bet on the flop: 7.8 behind on the turn, into a pot of 9.9
 c = them(hand(0, call, { flop: [[5, 'bet', 2.2], [2, 'call', 2.2]], turn: [[5, 'bet', 30], [2, 'fold']], ...short }));
 assert.deepEqual(c.faced.map(([k, x]) => [k, +x.toFixed(3)]), [[0, 0.4], [1, +(7.8 / 9.9 * 0.5).toFixed(3)]]);
@@ -147,17 +127,10 @@ is(c, 'cbet0', 0, 1);
 const all = poolOf([hand(0, call, line), hand(0, call, { odd: 'a straddle' }), hand(0, call, { straddle: { seat: 0, to: 2 } }), hand(-1, call), hand(0, [])]);
 assert.equal(all.left, 4);
 assert.equal(all.them.hands, 1);
-// and for what, in the words the reader has for it
-assert.deepEqual(all.why, { 'a straddle': 2, 'your cards are not in the hand': 1, 'no play before the flop': 1 });
-// a tournament and a cash game are never counted together
-const mixed = [hand(0, call), hand(0, call), hand(0, call, { tour: '77' })];
-assert.deepEqual(poolOf(mixed, false).why, { 'a tournament': 1 });
-assert.deepEqual(poolOf(mixed, true).why, { 'a cash game': 2 });
-for (const [file, hands, left, why] of [['hands_sample', 5, 0, {}], ['hands_coinpoker', 11, 3, { 'an extra blind was posted': 1, 'a straddle': 1, 'a splash pot': 1 }]]) {
+for (const [file, hands, left] of [['hands_sample', 5, 0], ['hands_coinpoker', 11, 3]]) {
   const read = readHistory(readFileSync(new URL(`fixtures/${file}.txt`, import.meta.url), 'utf8')).hands;
   const p = poolOf(read);
   assert.deepEqual([read.length, p.left, p.them.hands], [hands, left, hands - left], file);
-  assert.deepEqual(p.why, why, file);
 }
 
 // --- the model ---
@@ -167,8 +140,7 @@ assert.equal(median([1, 2, 3, 10]), 2.5);
 // nothing counted: the average player, and every number says so
 let m = modelOf(emptyCounts());
 assert.equal(m.few.length, Object.keys(USUAL).length);
-assert.deepEqual([m.stats.vpip, m.stats.pfr, m.stats.cont_vs_raise, m.stats.fold_to_3bet, m.stats.fold_to_4bet],
-  [USUAL.vpip, USUAL.pfr, 100 - USUAL.foldOpen, USUAL.foldThree, USUAL.foldFour]);
+assert.deepEqual([m.stats.vpip, m.stats.pfr, m.stats.cont_vs_raise, m.stats.fold_to_3bet], [USUAL.vpip, USUAL.pfr, 100 - USUAL.foldOpen, USUAL.foldThree]);
 assert.deepEqual(m.postflop.fold_to_bet, [USUAL.fold0, USUAL.fold1, USUAL.fold2]);
 assert.equal('fold_to_pot' in m.postflop, false, 'as most players do');
 // the folds to bets of any size come back as the fold to the usual one and the pace: a player who

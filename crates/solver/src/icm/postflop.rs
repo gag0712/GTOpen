@@ -13,9 +13,11 @@
 //! per-player payoffs: chips net of rake, plus what the winner of the pot
 //! gains and the other player loses in it.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
-use super::{bounty::Bounties, icm_after_hand, malmuth_harville_groups, state_count, Group};
+use super::{bounty::Bounties, fits, Group, Race};
 use crate::{
     preflop::FieldGroup,
     side_game::Gains,
@@ -58,8 +60,7 @@ impl PostflopIcm {
                 .is_none_or(|b| b.paid == 0.0 || b.seats.iter().all(|&x| x == 0.0))
     }
 
-    /// Players outside the hand, grouped by stack. Single players are kept
-    /// as groups of one, which the grouped DP prices exactly.
+    /// Players outside the hand, grouped by stack.
     pub fn groups(&self) -> Vec<Group> {
         let mut out: Vec<Group> = Vec::new();
         let all = self
@@ -197,7 +198,7 @@ impl PostflopIcm {
                 "ICM payouts must pay a finite positive amount to the players still in".into(),
             );
         }
-        if state_count(players, &groups, self.payouts.len()).is_none() {
+        if !fits(players, &groups, self.payouts.len()) {
             return Err("this ICM field is too large to price exactly: give the other players fewer distinct stacks".into());
         }
         if rake_pct != 0.0 {
@@ -220,8 +221,7 @@ impl PostflopIcm {
 /// Prices final stacks for the players in a hand.
 pub struct IcmPricer {
     reference: Vec<f64>,
-    groups: Vec<Group>,
-    payouts: Vec<f64>,
+    race: Race,
     bounties: Option<Bounties>,
     /// Multiway trees store puts in `f32`, so a busted player's residual stack
     /// can sit up to `~1e-6 * reference[q]` above zero; heads-up trees and
@@ -243,15 +243,18 @@ impl IcmPricer {
         let prizes: f64 = icm.payouts.iter().take(players).sum();
         let chips = reference.iter().sum::<f64>()
             + groups.iter().map(|g| g.stack * g.count as f64).sum::<f64>();
-        let (mut start_equity, _) = malmuth_harville_groups(&reference, &groups, &icm.payouts);
+        // (whoever has less than a millionth of a stack left is as good as out)
+        let least = 1e-6 * reference.iter().copied().fold(f64::INFINITY, f64::min);
+        let hand = reference.iter().sum();
+        let race = Race::new(reference.len(), hand, least, &groups, &icm.payouts);
+        let mut start_equity = race.prizes(&reference);
         let pool = icm.bounties.as_ref().map_or(0.0, Bounties::pool);
         for (e, stack) in start_equity.iter_mut().zip(&reference) {
             *e += pool * stack / chips;
         }
         IcmPricer {
             reference,
-            groups,
-            payouts: icm.payouts.clone(),
+            race,
             bounties: icm.bounties.clone(),
             f32_puts: false,
             chips,
@@ -294,7 +297,7 @@ impl IcmPricer {
             .enumerate()
             .map(|(q, &x)| if self.is_busted(q, x) { 0.0 } else { x })
             .collect();
-        let (mut eq, _) = icm_after_hand(&self.reference, &fin, &self.groups, &self.payouts);
+        let mut eq = self.race.after_hand(&self.reference, &fin);
         if let Some(b) = &self.bounties {
             for (e, money) in eq.iter_mut().zip(b.after_hand(&fin, self.chips, takers)) {
                 *e += money;
@@ -321,14 +324,15 @@ impl IcmPricer {
 /// Heads-up per-player payoffs: `win[p][n]`, `lose[p][n]`, `tie[p][n]` replace
 /// a terminal's `t_win`, `t_lose`, `t_tie` for player p. At fold terminals
 /// `lose` is p's value when p folded and `win` when the opponent did.
-/// The otherwise unused `lose` slots hold the same give-up value at every
-/// other node, so Browse, WHY and the report sweep have a constant-time lookup.
 pub struct HuIcmPayoffs {
     pub win: [Vec<f32>; 2],
     pub lose: [Vec<f32>; 2],
     pub tie: [Vec<f32>; 2],
     pub scale: f64,
     pub start_equity: Vec<f64>,
+    /// What both players end with when one gives up, by who does and by the
+    /// chips it has put in (their bits).
+    pub(crate) given_up: [HashMap<u64, [f64; 2]>; 2],
 }
 
 impl HuIcmPayoffs {
@@ -342,8 +346,8 @@ impl HuIcmPayoffs {
         let mut win = [vec![0f32; n], vec![0f32; n]];
         let mut lose = [vec![0f32; n], vec![0f32; n]];
         let tie = [vec![0f32; n], vec![0f32; n]];
-        let mut cache: std::collections::HashMap<([u64; 2], bool), [f32; 2]> =
-            std::collections::HashMap::new();
+        let mut given_up: [HashMap<u64, [f64; 2]>; 2] = Default::default();
+        let mut cache: HashMap<([u64; 2], bool), [f32; 2]> = HashMap::new();
         let mut price = |s: [f64; 2], can_knockout: bool| -> [f32; 2] {
             *cache
                 .entry(([s[0].to_bits(), s[1].to_bits()], can_knockout))
@@ -365,6 +369,14 @@ impl HuIcmPayoffs {
                 s[w] += put[0] + put[1];
                 s
             };
+            for p in 0..2 {
+                given_up[p].entry(put[p].to_bits()).or_insert_with(|| {
+                    let mut s = [reference[0], reference[1]];
+                    s[p] -= put[p];
+                    s[1 - p] += put[p];
+                    price(s, true).map(f64::from)
+                });
+            }
             match node.kind {
                 KIND_TERM_FOLD => {
                     let f = node.player as usize;
@@ -379,20 +391,8 @@ impl HuIcmPayoffs {
                         lose[p][ni] = price(won_by(1 - p), true)[p];
                     }
                     // Equal puts: a split returns both to the reference.
-                    continue;
                 }
                 _ => {}
-            }
-            // Giving up transfers exactly p's contribution to the opponent.
-            // Reuse the terminal price cache, including on check-only lines.
-            for p in 0..2 {
-                if node.kind == KIND_TERM_FOLD && node.player as usize == p {
-                    continue;
-                }
-                let mut after = [reference[0], reference[1]];
-                after[p] -= put[p];
-                after[1 - p] += put[p];
-                lose[p][ni] = price(after, true)[p];
             }
         }
         HuIcmPayoffs {
@@ -401,6 +401,7 @@ impl HuIcmPayoffs {
             tie,
             scale: pricer.scale,
             start_equity: pricer.start_equity().to_vec(),
+            given_up,
         }
     }
 
@@ -410,14 +411,21 @@ impl HuIcmPayoffs {
         let n = tree.nodes.len();
         let zeros = || [vec![0f32; n], vec![0f32; n]];
         let (mut win, mut lose, mut tie) = (zeros(), zeros(), zeros());
+        let mut given_up: [HashMap<u64, [f64; 2]>; 2] = Default::default();
         for (ni, node) in tree.nodes.iter().enumerate() {
-            for p in 0..2 {
-                lose[p][ni] = (gains[1 - p][p] - node.put[p]) as f32;
+            for (p, by) in given_up.iter_mut().enumerate() {
+                // the other player takes the pot as it lies there, without rake
+                let (o, put) = (1 - p, node.put[p]);
+                let mut ends = [0.0; 2];
+                ends[p] = gains[o][p] - put;
+                ends[o] = gains[o][o] + put;
+                by.insert(put.to_bits(), ends);
             }
             match node.kind {
                 KIND_TERM_FOLD => {
                     let f = node.player as usize;
                     let w = 1 - f;
+                    lose[f][ni] = (node.t_lose + gains[w][f]) as f32;
                     win[w][ni] = (node.t_win + gains[w][w]) as f32;
                 }
                 KIND_TERM_SHOWDOWN => {
@@ -436,7 +444,21 @@ impl HuIcmPayoffs {
             tie,
             scale: 1.0,
             start_equity: Vec::new(),
+            given_up,
         }
+    }
+
+    /// What player `p` ends with when it gives up what it has put in at a node
+    /// of the tree with `put` from each, as at a fold.
+    pub fn given_up(&self, p: usize, put: [f64; 2]) -> f64 {
+        self.given_up[p][&put[p].to_bits()][p]
+    }
+
+    /// What the pot of that node is worth to player `p`: winning it as it
+    /// lies there, less giving it up.
+    pub fn pot_worth(&self, p: usize, put: [f64; 2]) -> f64 {
+        let o = 1 - p;
+        self.given_up[o][&put[o].to_bits()][p] - self.given_up(p, put)
     }
 }
 

@@ -31,7 +31,7 @@ new solver: trees walked together BY ACTION (fold/check/call alike, all-in with
 all-in, other bets in size order; where the trees part the new one is cold),
 average strategy empty, discount clock at `WARM_CLOCK` (20). The regrets fade
 as those of a solve 25 rounds older do (`WARM_AHEAD`, not on the river): at
-round 20 a two-player solve still forgets fast (`Discounts`). The solver then
+round 20 a solve still forgets fast (`Discounts`). The solver then
 runs as always to the same target, on the CPU or the GPU, so the result is a
 solve of the new tree to the usual accuracy, in fewer rounds. Measured: clock
 0 / 10 / 20 / 40 gave 1710 / 1330 / 1260 / 1270 rounds against 2240 cold;
@@ -80,6 +80,11 @@ every warm start does, with an empty average and the clock at `WARM_CLOCK`.
   to 22.5 and 24.2 to 22.2 s, Ks9d4c 30:85 (630 million) 40.4 to 34.5 s.
   Smaller ones are not timed. A pass of 200 rounds or with 30:24 groups is no
   better.
+- An RX 9070 XT, 2026-12-27, two runs each: three players Ks7h2d (851 million
+  entries) 111 to 68 and 83 s, Td9d6h (825, half of them suit twins) 30 and 36
+  to 22 s, Ts9s4c (832, half twins) 22 and 24 to 27 s; two players Ks7h2d 6.1 to
+  3.9 s (231 million) and 7.9 to 6.5 s (341), but 3.8 to 4.0 s (182). Below the
+  limit it went either way too, so an AMD card has the same limits.
 - The small game's own accuracy means little (it called itself 0.3% where the
   real game stood at 2.2 and 2.9%): never show it. So the server shows no
   accuracy before the real game is measured, and STOP during the pass still
@@ -88,13 +93,17 @@ every warm start does, with an empty average and the clock at `WARM_CLOCK`.
   is back to unsolved (see STOP below).
 - `iteration` in the status runs from 0 to 20 during the pass and goes on from
   there; the time includes the pass. If anything about the pass fails, the
-  solve starts from nothing.
+  solve starts from nothing. When the pass is over and the card then does not
+  take the real game, the processor goes on from the pass (`base` in
+  `gpu_solve_loop`, `Begun` with three players). For want of memory that happens
+  with three players only: with two, a card that has room for the pass has room
+  for the leanest way to solve the real game too.
 - `SOLVER_FIRST_PASS=0` leaves it out and `1` gives one to every flop, however
   small: a test switch, not a setting. Tests:
   `tests/first_pass.rs` (card), those in `clusters.rs`; manual bench
   `tests/first_pass_bench.rs`.
 
-## STOP in the middle of a round, and the solve after it
+## STOP on the card, and the solve after it
 
 - THREE PLAYERS ON A SMALL CARD. A big flop is solved a few turn cards at a
   time there, and one round can take ten seconds and more. STOP used to wait
@@ -106,24 +115,33 @@ every warm start does, with an empty average and the clock at `WARM_CLOCK`.
   (`MwGpuSolver::iterate_until`); a shorter one is played to its end, because
   the waiting would cost it time. The last check, and the one round a warm
   start needs before it has anything to show, have to be over 10 seconds after
-  STOP (`LastWords`); a check that cannot be, going by the quickest round so
-  far, is not even begun. What part of a round had changed stays changed and
-  does not count as a round. Without a last check, `exploit_pct` is still the
-  one of the last check in `history`.
-- THREE PLAYERS ON THE PROCESSOR (`on_cpu`). A round of a big flop takes some
-  seconds to a minute there and an accuracy check about two rounds. Both can be
-  left at any dealt card (`iterate_until`, `progress_until`; `exit.rs`, which
-  four players use too). No decision above a card that was left out learns from
-  the round, so each one is as it was or as the whole round leaves it
-  (`a_round_that_is_left_teaches_nothing_wrong`). `LastWords` holds as on the
-  card: for the last check, and for the first round of a solve whose first pass
-  was on a card without room for the rest (`bare`).
+  STOP (`Ending::too_late` in `multiway_api.rs`, the same for the processor and
+  a Mac's GPU); a check that cannot be, going by the last one or the quickest
+  round so far, is not even begun. What part of a round had changed stays
+  changed and does not count as a round. Without a last check, `exploit_pct` is
+  still the one of the last check in `history`.
+- WHAT THE NUMBER AFTER STOP IS OF. A solve on a graphics card or a Mac's GPU
+  shows copies of itself. A round that STOP ended partway does not count, but it
+  has changed strategies, so with three players it is copied and measured too
+  (`part` in `multiway_api.rs`; not for a part of the very first round, which
+  leaves the spot unsolved). Browse and the accuracy were of the round before
+  when that one had just been copied or checked.
+- A LOCK, A PLAYER MODEL OR A TRUST LEVEL RIGHT BEFORE STOP starts nothing over.
+  The loops read STOP before they look at the locks (`stopping`), leave the
+  restart to the next SOLVE (`restart_for_locks`, with three players
+  `settle_locks`; the mark `locks_moved` stays, in a save as well) and take back
+  an accuracy measured without them. They used to restart first and end there,
+  and every decision showed each action as often as the others. Averages that a
+  new trust level has already emptied get one round first (`is_bare`). Tests:
+  `card_lock_tests.rs` (a card or a Mac's GPU), `stop_tests.rs`,
+  `trust_tests.rs`, `live_tests` in `multiway_api.rs`.
 - A SOLVE THAT STARTS WHILE ANOTHER IS STOPPING waits until that one has given
   back its graphics memory (`crates/server/src/card.rs`; the Preflop Lab says
   so, `phase: "waiting"`). Before, it could find the card full and stay on the
   processor. It does not wait for a solve that simply runs: on a card with
   room for both, they share it. Whatever takes graphics memory for a solve the
-  user starts takes a `CardUse` first, and drops it last.
+  user starts takes a `CardUse` first, and drops it last. On a Mac too, whose
+  GPU works in the same memory as everything else.
 
 ## When a solve checks its accuracy
 
@@ -131,85 +149,48 @@ When a solve checks its accuracy (`crates/solver/src/check_plan.rs`): a check
 changes nothing in the solve but costs as much as a few rounds, so
 `CheckPlan` leaves out those that cannot be the last one. Checks stay on the
 old grid (every 10 rounds after the flop, two or three players; every 50 in the
-Preflop Lab, where Leafnet refreshes). From the last checks it works out when
+Preflop Lab, where Leafnet has just refreshed). From the last checks it works out when
 the gap will reach the target (a straight line in log round / log gap), goes 85%
 of the way there, and never further than half the rounds done or four grid
 steps. So a solve ends at the round where a check at every grid point would end
-it. Preflop has a second mark, `SWITCH_GAP` (0.01 bb), where the card goes from
-rotating samples to all 1,024: missing that round would change the digits.
+it. A preflop solve with a target under 0.003 bb has more marks, the gaps at
+which its rounds learn on more samples (`SharePlan`, see
+[preflop-lab.md](preflop-lab.md)): it should not miss them.
 Rounds and gaps are all it looks at, never the clock, so a solve ends at the
 same round on every machine; keep it that way. `check_every` in `/api/solve`,
 `/api/preflop/solve` and `/api/mw/solve` is a test switch: a number brings back
-fixed spacing. Reports, My Hands and size comparisons still check every 20
-rounds (the plan would save them 0.4%).
+fixed spacing. Reports, size comparisons and My Hands' flops of two
+players still check every 20 rounds (the plan would save them 0.4%); its flops of
+three go by the plan.
 
-## How long a running solve still takes
-
-`left_secs` in the four status replies (`/api/status`, `/api/mw/status`,
-`/api/mw4/status`, `/api/preflop/status`) is about how many seconds a running
-solve still takes, null while nobody can say. `crates/server/src/time_left.rs`
-works it out when a page asks, from the rounds, gaps and times of the solve's
-checks. It reads the clock, so nothing in a solve may go by it. The page says it
-in the strip, in the run line in Setup, and as a chip in the Preflop Lab
-(`solveLeft` in `web/js/time_left.js`).
-
-- THE ROUND IT ENDS AT. After the flop the gap falls with the round count to
-  about the power 2 until round 100, and to about 1.6 from there. That holds for
-  two, three and four players, with payouts, a lock, a player model or a save, and
-  it says more than the solve's own slope, which jumps from check to check. On 32
-  solves with a check at every tenth round the guess of the rounds left, at a
-  quarter, half and three quarters of the way, was off by this factor on average:
-  1.19 with this rule, 1.25 with a fixed power of 1.9, 1.63 with the slope since
-  half the rounds. Mixing the slope in was no better. Only a solve whose gap fell
-  much less than usual lately goes by its own slope, and one that gets no nearer
-  takes the rounds it may.
-- A FLOP OF TWO PLAYERS that is solved from nothing falls faster, as a game in the
-  Preflop Lab does, and takes its powers (`Run::flop`). On eight flops (solved to
-  0.3%, on the processor) the guess of the rounds left was off by 1.21 with them
-  and 1.35, always too long, with those of a turn; on four flops that did not help
-  to choose, 1.07 and 1.20. Not after a quick first pass or from an earlier answer.
-- IN THE PREFLOP LAB the powers are 2.2 and 1.8, with the turn at round 500. On
-  the nine games they were chosen on that is off by 1.17 (1.28 with the powers
-  from after the flop).
-  A game with six seats is hardly nearer at round 150 than at 100, so a new game
-  says nothing before its third check, at round 250: from the second one the
-  guesses were 2 to 4 times too long.
-- THE TIME. A round takes what it took over the second half of the rounds so far,
-  checks included. In the Lab rounds get quicker, because the solver skips the
-  lines nobody plays any more: a round of one game with six seats took 0.95 s of
-  processor time at round 250 and 0.43 s from round 300 on. So there it is the
-  last 50 rounds or more, up to the round the solve is at. What is left of
-  the error in big games comes from this, and makes the guess too long. Between
-  two checks the number counts down by rounds, so every solve loop has to publish
-  its round (`iteration`), not only its checks.
-- WHEN IT SAYS NOTHING. After the flop until 20 rounds after the first check.
-  After STOP. While a least-exploitable lock is being fitted and before the last
-  level of a trust sweep, which do not end at the target. After a lock that is set
-  while the solve runs it begins again, because the checks do.
-- ON A CARD. If the card gives up, only checks on the processor count
-  (`Run::new_pace`). In the Preflop Lab a round takes up to four times as long
-  once the gap is under `SWITCH_GAP`, so with pots of three players and more it
-  says nothing before that.
-
-To judge a change: solve with `check_every` 10 (50 in the Lab), which records the
-gap at every grid point, and play the rule on what came out.
+The same plan says about how long a running solve still takes (`ends`;
+`left_secs` in all three status replies, `web/js/time_left.js` on the page):
+the check at which the gap should meet the target, or the last round if that
+comes first, times the pace since the last check. It takes it that the gap falls
+as gaps usually do (`USUAL`, the round count to the power of 1.9): the rounds
+left were right within half in four of five cases, by the slope between two
+checks only within 1.8 to 2.5 times. Rounds get quicker as a solve goes on, by
+how much depends on the spot; `QUICKER` counts in a little of it. It needs two
+checks, and between checks it only counts down. It reads the clock, so nothing
+in a solve may go by it. In a trust sweep only the last level says it, and of
+several bet sizes that are compared only the last one. My Hands says it for the
+flop on the solver.
 
 ## How often a running solve is copied off the card
 
 `CopyPace` (same file) says when a running solve is copied off the card so that
 Browse can show it: at least a second apart and at most about 5% of the time.
 This one does go by the clock, because a copy changes nothing. On a 5090 a copy
-of a big flop costs as much as 17 rounds, more than all the checks. To
+of a big flop costs as much as 17 rounds, more than all the checks. After the
+flop (`due_to_read`) the first copy waits until the solve is within 10% of the
+pot or was checked three times; a later one comes after 8 instead of 20 times
+the copy's length when the gap is a quarter of what the last copy had, or when
+Browse may open now. With the first copy after the first round, as it was, a
+three-player flop whose copy takes six seconds showed an even split for two
+minutes. To
 judge a change: `examples/check_trace.rs` records a solve's gap at every grid
 point and replays a plan on it; `tools/research/check_timing.py app` runs
 two builds of the server on ten spots and compares rounds, times and strategies.
-
-After the flop (`due_to_read`) the first copy waits until the solve is within
-10% of the pot or was checked three times. A later one comes after 8 instead of
-20 times the copy's length when the gap is a quarter of what the last copy had,
-or when Browse may open now. Before 1.85.0 the first came after a second,
-however far off the solve still was, and with a copy of six seconds the next
-one two minutes later.
 
 ## Three players on the processor
 
@@ -221,7 +202,7 @@ back to sums over 52 cards per hand: that was ten times the work.
 
 Those sums exist twice. `Pairs` is for every processor; `wide::Table` in
 `eval.rs` is the same for processors with AVX2 and FMA (nearly all PCs, picked
-while the program runs, so the plain build of the installers has it too) and
+while the program runs, so the plain build of the Windows setup has it too) and
 reads four hands at a time. The walks are written once, for the trait `Sums`.
 Whoever changes the arithmetic of one changes the other: both have to add the
 same numbers in the same order, and `both_tables_give_the_same_bits` fails when
@@ -230,11 +211,15 @@ they do not. That test needs a processor with AVX2, and Macs use `Pairs`.
 by hand; with `--ignored` it times spots instead, for two versions in turn.
 
 With tournament prizes, or a side game, it also matters which of the two
-opponents is ahead. That takes one or two more walks (`side_in_order`,
-`Order`), and a player who has folded walks the rest of the hand too, so
-a round with prizes takes 1.3 to 1.5 times as long as for chips. To check a
-change there, `icm_terminals_count_the_opponents_order` counts every three
-hands by hand.
+opponents is ahead. That takes one or two more walks (`side_in_order`, `Order`),
+and a player who has folded walks the rest of the hand too, so a round with
+prizes takes about 1.3 times as long as for chips. To check a change there,
+`icm_terminals_count_the_opponents_order` counts every three hands by hand.
+
+A Mac's GPU prices the same leaves with kernels of its own
+([metal.md](../metal.md#three-players)). A change of what a leaf pays belongs
+there too; `leaves_are_worth_what_the_cpu_says` and
+`prizes_are_worth_what_the_cpu_says` compare every one.
 
 - A solve adds up in f32, as the card does. The numbers shown (`node_values`,
   `compatible_mass`, `showdown_equity`) use f64. An f32 price is off by a
@@ -248,106 +233,53 @@ hands by hand.
   the others still do. Not with ICM, where it matters who wins the chips.
 - The accuracy check prices the best response and the average strategy in one
   walk per player (`EvalMode::Both`).
-- Threads share out big action branches near the top of a walk (bounded so
-  nested splits stay shallow) as well as the cards of a chance node, so wide
-  rivers and turns use more than one core while small spots stay on at most four
-  threads. Those four are a pool of their own (`FEW`), also on a small processor:
-  among the threads of a big flop that solved beside it, a river waited up to a
-  second for its turn.
+- Threads share out the cards of a chance node and, near the top of a walk, the
+  actions of a decision where two of them or more are work enough for a thread
+  (`each_action`, at most two such splits below each other, three on a river).
+  So a wide river and a turn use several cores. A walk of little work stays on
+  four threads at most. Those are a pool of their own (`FEW`), also on a small
+  processor: among the threads of a big flop that solved beside it, a river
+  waited up to a second for its turn.
+- However the work is shared out, the answers are the same to the last bit:
+  `tests/mw3_reasons_solver_parity.rs` compares them with a walk through the
+  tree branch by branch on one thread.
 - With two players the cards and the bets of a turn are shared out, and a river
   runs on one thread. `Sweep` in `scratch.rs` limits the threads by the size of
   the spot: 4 for a small turn, 16 for the others, all of them for a flop. On a
   5950X with 16 threads (31 Dec 2026) turns took 11 to 26% less time than with a
   limit of 8; 32 threads were no faster than 16.
 
-`multiway_bench` on an M1 Max with the spots in `bench/multiway/`, billions of
-cycles before and after: `river_srp.json`, 100 rounds, 84 and 0.9;
-`turn_srp.json`, 30 rounds, 771 and 56, and 5 rounds with prizes of 50, 30 and
-20, 379 and 195 (from when the order was still counted hand by hand);
-`flop_srp_lean.json` with stacks of 160 (904M entries), 1 round, 3,450 and 258.
-Each with the check at its end. `/usr/bin/time -l` counts cycles, which hold on
-a busy machine where seconds do not.
+`multiway_bench` with 3 threads on an M1 Max, wide ranges, billions of cycles
+before and after: a river spot, 60 rounds, 10.1 and 0.3; a turn spot, 24
+rounds, 168 and 13; a flop of 467M entries, 1 round and its check, 1,319 and
+110. `/usr/bin/time -l` counts cycles, which hold on a busy machine where
+seconds do not.
 
-On an NVIDIA card the same work is in `multiway/kernels.cu`. A check is one walk per
-player there too (`up_both` in `multiway/gpu.rs`): the values of his average lie in his
-own reach buffer meanwhile, which nothing reads while he is priced, and his reaches are
-worked out again after it. `gpu_one_walk_checks_like_two` compares it with a walk for
-each. Time a change to it
-on wide ranges too, a turn and a flop: a look-up (`card_sums`) that looked fine
-on narrow ranges made wide turns 15 to 20% slower, until it skipped the sums
-nobody asks for.
+## Three players on a graphics card
 
-## How much memory a solve may take
+The same work is in `multiway/kernels.cu` (dealt cards and decisions) and
+`multiway/ends.cu` (folds, showdowns and, with prizes, the order of the
+opponents). `multiway/gpu.rs` lays the tree out for them (`Plan`): what a kernel
+is told of a node lies in one record (`Act`, `End`, `Deal`), and the showdowns of
+one board are worked out one after another by the same block.
+`plan_leads_every_node_to_its_own` plays that plan without a card.
 
-`mem_cap_mb` in the server (80% of what `solver::sysmem` finds, 48 GB at most)
-is for a solve that takes the place of the open one. The tables of the open spot
-are added (`credit_mb`), since they go first. `mem_cap_beside_mb` is for memory
-on top of all that is open: a report, a size comparison, Browse's other bet sizes,
-the check of My Hands, WHY's private copy, PCFR+'s third arena, a four-player save (read before the open
-spot goes). A new caller has to pick one of the two. `SOLVER_MEM_MB` stands in
-for both. The Preflop Lab takes 40% for its tables, and no more than 80% of what
-there is beside all that is open (`limit_arena_mb`, never under 2,000 MB for that):
-the open game stays until the new one is built.
-
-- LINUX AND WINDOWS say what is free, without what GTOpen holds, so there the
-  two caps are the same number.
-- A MAC keeps little free and squeezes what lies unused in its programs when
-  one asks for more. `avail_mem_mb` is what GTOpen can have in all there: what
-  Activity Monitor leaves out of "Memory Used" plus what GTOpen holds, and at
-  least five eighths of the machine unless they are wired or squeezed already.
-  What GTOpen holds is in the number, so a Mac's credit is nothing
-  (`gained_mb`). Counted twice, the next spot could be larger than the open one
-  by 80% of it. An open game of the Lab is in the number too, but it stays, so it
-  is taken off for a spot after the flop (`lab_game_mb`).
-- Not to be used on a Mac: the "inactive" pages as free memory (half of what a
-  program has just written is among them), the purgeable ones on top of the
-  inactive (they are among them), the resident size as what GTOpen holds (memory
-  the allocator gave back stays in it).
-- THREE PLAYERS: a solve is kept in full numbers (`Storage::F32`) where they fit,
-  on the card and on the processor. They take twice what the build checked, so
-  `has_room` in `multiway_api.rs` asks again as the solve starts, and without the
-  room it stays in 16 bits (`full` in the reports and My Hands, for the card
-  only). `tree.arena_mb` then says what is held, and `arena_credit_mb` goes by it.
-- TWO PLAYERS: the open spot too goes over to full numbers as its solve starts,
-  where the cap has room for two copies of them, as WHY's private copy takes one
-  (`solve_in_full`). On a card that is after the solve is there, and only if it
-  runs in full. The new arrays are made in the background while the card works
-  (memory is handed out page by page at the first write, on Windows slowly), and
-  its first copy fills them whole: nothing goes over from the old ones, which
-  come back if the copy breaks off (`FullNumbers`). Before 1.126.10 both cost the
-  first solve of a flop 0.2 to 0.4 s of 1.6 to 2.7 on a 5090; what is left is
-  less than 0.1, for writing twice the bytes. An opened save waits for its next
-  solve too: it loses nothing in 16 bits. Reports, size comparisons and My Hands
-  pick by the same policy before they start (`StoragePolicy::choose`).
-- THREE PLAYERS ON THE CARD: the answer comes back in the numbers the card solved
-  in. A copy fills the arenas the solver already has
-  (`MwGpuSolver::sync_to_cpu`). Do not fill a second solver beside the open one:
-  until 1.124.2 a solve took four times what Setup said that way, and Linux
-  ended the app. `to_cpu` is for a solver that has no copy yet.
-- Tests: `sysmem`, `tests/mac_memory.rs`, `memory_cap_tests` and `room_tests` in
-  the server, `gpu_copies_into_the_arenas_there_are` on a card.
-
-## Decisions with one action
-
-A player who can only check has nothing to learn, so with two players such a
-decision has no entries in the arenas: its `data_offset` is `NO_DATA`
-(`tree.rs`). It is still a decision with one child, which Browse shows and which
-can be locked. Everything that reads or writes arenas by node, on the processor
-or on any card, asks `Node::has_data()` first and passes reach and value straight
-through. In a kernel that is `node_na[n] == 1`; the plan's `node_data_off` holds
-`u64::MAX` there. A new engine that forgets it writes over another decision.
-
-After a street that ends where nobody can bet any more, the rest of the board is
-dealt as after an all-in call (`any_bet_possible_from`), so Browse goes on to the
-next card without showing Check, Check. Saves from before 1.119.1 keep the shape
-they were made with (`TreeConfig::single_action_rows`), and so does the data
-pool's memory estimate, which decides what a job draws. Programs before 1.119.1
-refuse newer saves ("does not fit its tree"). With 16-bit numbers on the card the
-two shapes round differently, because the rounding is drawn by node number.
-
-The bench flop takes 2.9% less arena memory, and a spot whose turn and river are
-checked down hardly any. The answers are the same. Tests: `tests/single_action_nodes.rs`,
-and `tests/metal.rs` on a Mac.
+- A decision that is held fixed (a lock, a player model) has its strategy in a
+  table of its own, whatever the arenas are stored in (`Act::lock`). A lock
+  restarts the solve on the processor (`settle_locks`), which then makes a new
+  one for the card.
+- A check is one walk per player there too (`up_both`): the values of his average
+  lie in his own reach buffer meanwhile, which nothing reads while he is priced,
+  and his reaches are worked out again after it. `gpu_one_walk_checks_like_two`
+  compares it with a walk for each.
+- A block of ends.cu works out up to four ends of one board in a row
+  (`ENDS_IN_A_ROW`) and keeps the board's tables meanwhile. A thread takes four
+  of the opponents' hands, or eight where they have more than 512 together
+  (`mw_quick_*_wide`).
+- A solve that starts on from a decision after a fold has two players who decide
+  (`who`), and who folded is worth nothing.
+- After a change here time wide ranges too, a turn and a flop: a look-up that was
+  fine on narrow ones made wide turns 15 to 20% slower once.
 
 ## Re-solves and edited spots
 
@@ -364,19 +296,16 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
   would cost it rounds). Scaling the regrets down is worse. So the iteration
   count RESTARTS with a re-solve: use `solves` in `/api/status`, not
   `iteration`, to tell whether a solve ran since (`solvesEnded` in
-  `web/js/browse.js`).
-- AFTER A PREFLOP POINT LOCK the same happens in the Preflop Lab
-  (`PreflopSolver::restart_after_locks`): `/api/preflop/solve` checks the
-  accuracy before its first round (`pf_restart_for_locks`) and restarts only
-  when the old answer misses the target, on the card in place
-  (`PreflopGpu::scale_averages`). The iteration count restarts at 20 too, and
-  saves keep `locks_moved`. Three seats, Leafnet, target 0.005 bb: a big lock
-  580 rounds in place of 2,550; a spot locked as solved 50 rounds, and about
-  500 if it restarted too, hence the check. 50 rounds in place of 20 do about
-  as well, 100 and 200 worse. A lock binds the table and the hero alike: one
-  changed just before or during hero mode restarts the hero's solve, and the
-  table's own when hero mode is off again (`table_locks_moved`). Without that
-  the table took 3,800 rounds in place of 730 in the game above.
+  `web/js/browse.js`), and `locks_moved` in the lock history to tell whether
+  what it shows is from before the last lock. Three players do the same
+  (`multiway/locks.rs`, `settle_locks` in `multiway_api.rs`), and a card
+  measures the old answer itself.
+- AFTER A LOCK BEFORE THE FLOP the Preflop Lab does the same
+  (`pf_take_up_locks` in the server, `preflop/lock.rs`; see "Locks on one spot"
+  in [preflop-lab.md](preflop-lab.md)). Three seats, Leafnet, target 0.005 bb: a
+  big lock 580 rounds in place of 2,550; a spot locked as solved 50 rounds, and
+  about 500 if it restarted too, hence the check before. 50 rounds in place of
+  20 do about as well, 100 and 200 worse.
 - LEARNED FLOP VALUES belong to the play they were computed for. What changes
   that play without a round (a lock, hero mode, the trust dial, `keep_learned`)
   calls `leaf_mark_moved`, so the next accuracy check runs the nets again; a
@@ -403,36 +332,81 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
   two flops at 3.4M and won 4 to 16% at 5.6M (RTX 5090).
 - Tests: `tests/restart.rs`, `tests/warm.rs`, `resolve_tests.rs` in the server,
   `tests/gpu.rs::gpu_lock_change_restarts_the_averages_in_place`; before the
-  flop `preflop_lock_tests.rs` in the server and the tests with `lock` in their
-  name in `tests/preflop.rs`, `preflop_gpu.rs`, `preflop_gpu_rnr.rs`. Manual bench,
+  flop `preflop_lock_tests.rs` in the server, `tests/preflop_locks.rs` and the
+  tests with `lock` in their name in `tests/preflop.rs` and `preflop_gpu.rs`. Manual bench,
   old against new with a long solve as the judge: `tests/resolve_bench.rs`.
+
+## Trees larger than the card (solve-cli only)
+
+`SOLVER_GPU_HOST_PAGING` (soray42's, #255; variables in the technical
+reference) keeps turn groups in page-locked host memory. The maintainer asked
+for it to stay opt-in and out of the app.
+
+- `Solver::without_arenas` has EMPTY stores. New code that reads, writes or
+  copies `regrets` / `strat` must refuse it: `require_arenas()?` where the
+  function returns a `Result`, an assert on `has_arenas()` elsewhere, and
+  `GpuSolver::require_host_arenas()?` in anything that copies back from the
+  card. An empty store does not fail by itself where a loop runs over it.
+- `GpuPlan::page` changes only `node_data_off` and `arena_elements`. A kernel
+  or a copy that takes the whole arena in one go (`update_locks`' restart, a
+  whole-buffer download) sees the windows, not the solve.
+- It is f32 only: paging small numbers would need a window for each of their
+  three parts (scales, 16-bit numbers, the river's own).
+- Tests without a card (`--features gpu`): `plan_page_layout`,
+  `paged_offsets_fit_the_compact_store` (decisions with one action),
+  `estimate_compact_host_layout_pages`, `paged_layout_moves`,
+  `compact_host_refuses`, and those in `compact.rs`. With one:
+  `gpu_paged_groups_match_resident`, `gpu_paged_abandoned_sweep_recovers`,
+  `compact_host_matches_full_store`.
+
+## Random games for the graphics cards
+
+`tests/random_preflop.rs`, `random_postflop.rs` (two players) and
+`random_three.rs` make up games by number and give each to the CPU and to the
+card. From the same strategies one round has to do the same sums on both, and
+both have to measure the same accuracy; on a Mac's GPU the leaf nets have to say
+the same too. The games mix what the other tests try one by one: locks, player
+models, held seats, the trust dial, prizes, side games, side pots, rake, like
+suits, both storages and every way a card has to save memory.
+
+```sh
+SOLVER_RANDOM=1000 cargo test --release -p solver --features metal --test random_three -- --ignored --nocapture
+```
+
+- `gpu` or `rocm` for the other cards. Run some hundred games of the engine you
+  changed: a kernel, a plan, a table the host sends to the card. A new option of
+  a game belongs into its `spot` or `settings`, or nobody throws it.
+- A game that goes wrong is printed with its number and its settings, and
+  `SOLVER_RANDOM_FROM=number SOLVER_RANDOM=1` plays it alone.
+- Side games are thrown with dice of their own (`dice::side_game`), so a number is
+  still the game it was before there were any. `SOLVER_RANDOM_SIDE_GAMES=1` gives
+  one to every game without prizes. In the Lab about one in four of them is
+  seven-deuce (`lab_side_game`). After the flop with two players the prize for 7-2
+  has dice of its own too, and `SOLVER_RANDOM_PRIZES=1` gives it to every game
+  without payouts.
+- Two numbers may differ without a fault. A hand with nothing to choose between
+  has regrets of exactly zero in one engine and of next to nothing in the other,
+  and so plays another way; whoever learns after it is not compared
+  (`same_round`). And a hand that holds a card of the board has numbers that
+  nothing reads.
+- Where a card keeps its numbers in steps, the CPU starts from what the card has
+  of them: what is too little for a step is gone, and such a hand plays evenly.
 
 ## AMD cards
 
 - The card engines (`gpu/` for two players after the flop, `multiway/gpu.rs`
-  for three, `preflop/gpu.rs` for the Preflop Lab) speak to `crate::device`,
-  not to cudarc. With feature `gpu` alone that IS cudarc; `rocm` puts AMD's HIP
-  behind the same names (`hip/`); with both, the card that is there decides at
-  run time (`device_either.rs`). What the two share is behind feature `card`.
+  for three, `multiway4/gpu.rs` for four, `preflop/gpu.rs` for the Preflop Lab)
+  speak to `crate::device`, not to cudarc. With feature `gpu` alone that IS
+  cudarc; `rocm` puts AMD's HIP behind the same names (`hip/`); with both, the
+  card that is there decides at run time (`device_either.rs`). What the two share
+  is behind feature `card`.
   The kernels are one text for both, with `hip/prelude.h` in front on AMD.
-- Six cards passed `hip-check`, as their owners report (issue 483,
-  December 2026): an RX 6800 XT (switz, the first commit of PR 498), an RX 6800
-  (FakeGodMTT, v1.121.0), an RX 5700 XT with 8 GB (sietseromijn, v1.121.1, and
-  the first of the test commands in amd-cards.md) and an RX 9070 XT (gag0712,
-  v1.121.0 with PR 562, and the server's tests too) on Windows, and an RX 9070 with
-  ROCm 7.2 (juanda-097, v1.126.1, and the second of those commands) and an RX 6800S
-  laptop with 8 GB and Ubuntu's HIP 7.1 (AV3RG, v1.126.12) on Linux.
-  All that follows is from that RX 9070 XT with an earlier version, in the fork
-  gag0712/GTOpen: every check and test, at the speeds in
-  [amd-cards.md](../amd-cards.md). "Solve further" in Browse and `solve-cli upi`
-  came later: nobody has reported them from a real card yet.
 - On Linux `start.sh` chooses the build and `sdk_folders` in `hip/library.rs`
   loads the libraries. Both have to look in the same places. ROCm 10 installs to
   `/opt/rocm/core-10.2` and leaves nothing in `/opt/rocm/lib`, as its users say.
-  Ubuntu's `libamdhip64` has no RUNPATH, so in a folder of its own the loader does
-  not find `libhsa-runtime64` beside it: `start.sh` adds the folder that
-  `HIP_PATH` or `ROCM_PATH` names to `LD_LIBRARY_PATH`.
-- `hip::check::passed` makes a card prove itself before its first solve, once for
+- One card has run them, a Radeon RX 9070 XT on Windows (December 2026): every
+  check and test, at the speeds in [amd-cards.md](../amd-cards.md).
+  `hip::check::passed` makes a card prove itself before its first solve, once for
   every set of kernels; one that computes something else is not used and the CPU
   solves, with the reason. Do not take that out: the other cards are untried. A
   card that gets the two-player check wrong is used for nothing, one that gets
@@ -453,12 +427,21 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
   is solved on the CPU and the note says why. The Preflop Lab needs at most
   10 KB.
 - The ends of a three-player hand are in `multiway/ends.cu`, which comes after
-  `multiway/kernels.cu` in the text the compiler gets. What makes such kernels
-  slow on an AMD card:
+  `multiway/kernels.cu` in the text the compiler gets. Until January 2027 AMD
+  cards had kernels of their own in the same place. What makes such kernels slow
+  on the RX 9070 XT:
   - Reads of an address that can lie in shared memory or not. A kernel that
     chooses its layout while it runs has nearly all of its reads of that kind.
   - Searches, where every number is waited for before the next one is asked for.
   - Much shared memory for a block: fewer blocks run at the same time.
+- Four players (`multiway4/kernels.cu`, set `Four` of the check) run the text
+  NVIDIA gets. Two things are AMD's own, both in `prelude.h`: the functions the text
+  keeps apart (`__noinline__`) become part of their kernels, so that the compiler
+  sees which addresses lie in shared memory, and `__fadd_rn`, `__fsub_rn` and
+  `__fmul_rn` are never joined to one operation, which the sums with a carry in the
+  text count on. When a spot goes on the card by itself was measured on the RX 9070
+  XT (`worth_upload_amd`, [timings](../four-way-gpu.md#on-an-amd-card)). A slower
+  card beside a fast processor can lose where that one wins.
 - Tried there and left out: 128 threads instead of 256 for a showdown (slower),
   `-mcumode` (two players 2 to 5% faster, three no difference) and stores past
   the caches (`__builtin_nontemporal_store`: up to three times as fast in a
@@ -491,35 +474,34 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
   (any clang with the amdgcn target, no card). After a change of the host code:
   `tools/hip/standin/README.md` runs it on a Mac without a card, for either make.
   A new cudarc call in one of the engines needs its twin in `hip/driver.rs` and
-  `device_either.rs`. The parts for Windows (`hip/windows.rs`, `gpu/wddm.rs`)
-  are compiled by `tools/check-windows.sh` on any other system.
+  `device_either.rs`.
 - Tests: `tests/hip.rs` and, on the card, `tests/gpu.rs`, `gpu_fit.rs`,
   `gpu_kernel_parity.rs` (the first to run after a change of `gpu/kernels.cu`),
   `gpu_kernels_q_parity.rs` (the same for `gpu/kernels_q.cu`, small numbers),
   `gpu_rnr.rs`, `first_pass.rs`, `river_games.rs`, `river_oracle.rs`,
   `preflop_gpu.rs`, `preflop_gpu_rnr.rs`, `--lib gpu::` and
-  `--lib multiway -- --ignored --skip write_the_small_save_of_today`, with
-  `--features rocm` and `--test-threads=1`; and the server's with `-p server
-  --features rocm`. That took about half an hour on the RX 9070 XT.
-  `solve-cli hip-check` is what a user runs.
+  `--lib multiway -- --ignored`, with `--features rocm` and `--test-threads=1`;
+  `--lib multiway4::gpu`, which needs no `--ignored`; and the server's with
+  `-p server --features rocm`. All of them pass on the RX 9070 XT, in about half an
+  hour, but for one of four players, which [rounding](../four-way-gpu.md#on-an-amd-card)
+  puts just over its limit. `solve-cli hip-check` is what a user runs, and
+  `node tools/app-check.mjs` uses the whole app.
 
 ### The Preflop Lab on AMD
 
 - **Sets of kernels.** `allowed` in `preflop/gpu.rs` lists the ones a game can
-  use: `Lab` for every game, and one each for different stacks, blockers,
-  prizes, seven-deuce, the trust dial, the two-player net, the three-player net
-  and the payout net. A new kernel file needs a set, a small game that uses it
-  (`hip/check/lab.rs`) and a line in `kernel_texts`, which the check compiles.
-  Every text has to be the same for all games, so that they can be compiled
-  before anybody plays one. The test `no_program_is_forgotten` finds a file that
-  is in no list.
+  use: `Lab` for every game, and one each for blockers, prizes, seven-deuce, the
+  trust dial, the two-player net, the three-player net and the payout net. A new kernel file
+  needs a set, a small game that uses it (`hip/check/lab.rs`) and a line in
+  `kernel_texts`, which the check compiles. Every text has to be the same for
+  all games, so that they can be compiled before anybody plays one.
 - **Games of the check.** A small game always gets the fastest plan. The plans
   for a card with little room are asked for by name (`new_packed`, `new_bare`,
   `new_unpacked`, `new_large_pinned`). Together the games run every kernel the
   app can start.
 - **What stays on NVIDIA**: the research engines (`preflop-research` does not
-  build together with `rocm`), the research programs in `examples/`, and the
-  tests that measure time or memory with CUDA's events, pools and error names.
+  build together with `rocm`) and the tests that measure time or memory with
+  CUDA's events, pools and error names.
 - How the work is cut up was measured on NVIDIA cards. On the RX 9070 XT the
   plans come out in the same order of speed.
 
@@ -530,7 +512,7 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
   launches and hands them over as one piece. In a big Preflop Lab game that can
   be more than ten seconds of work (an estimate).
 - So `hip/driver.rs` waits for the card after a number of blocks of threads
-  (`Piece`), for all three engines and on every system. How long a block takes
+  (`Piece`), for all engines and on every system. How long a block takes
   depends on the card and the kernel, so it begins with 250,000 blocks, takes
   half as many after a piece of more than 0.25 seconds, and twice as many, up to
   2 million, after one of less than a quarter of that. The wait costs less than
@@ -538,11 +520,8 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
 - The longest piece on an RX 9070 XT was 0.08 seconds on a three-player flop of
   8.3 GB and 0.05 in the Lab (the two speed lines of `hip-check` say it), and 0.5
   and 0.15 while another program kept the card busy. No launch is cut in two, so
-  a card many times slower can still get near the limit. That PC allows its
-  driver 20 seconds (`TdrDelay` in the registry). The usual two held in
-  `hip-check` on the RX 6800 XT (longest piece 0.09 seconds), the RX 6800 (0.12)
-  and the RX 5700 XT (0.16); a long solve with them has not been reported. The
-  RX 6800S took up to 0.56 seconds under Linux, on the three-player flop.
+  a card many times slower can still get near the limit. The limit itself has not
+  been tried: that PC allows its driver 20 seconds (`TdrDelay` in the registry).
 - AMD's runtime asks Windows not to watch the time, and Windows can interrupt a
   launch when hardware scheduling is on. Nobody has seen either hold here, so
   do not count on them.
@@ -559,12 +538,14 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
   in smaller numbers, which cost much less. Only a spot that does not fit into
   the rest gets the old budget. DXGI's answer to the same question is no use: it
   promises nearly the whole card.
-- Only a 16-bit store can be solved in smaller numbers, so a flop of a report or
-  of My Hands that does not fit beside other programs gets one (`beside_others`
-  in the server). The open spot, kept in full numbers since its last solve, goes
-  back to one when the card no longer takes it whole (`needs_16_bits`). Never
-  without a card, and not for good when the card refuses that too: the processor
-  goes on from the full numbers, or a player model moves the wrong hands.
+- One two-player solve of many (a report's board, a hand of My Hands) goes
+  through `GpuSolver::in_batch`, on every card: smaller numbers where the usual
+  ones do not fit into what is free, but never card groups, because WHY and the
+  reports lock decisions afterwards and groups take no locks. Only a 16-bit store
+  can be solved in smaller numbers, so a board that does not fit beside other
+  programs gets one (`beside_others` in the server).
+- When a lock comes into a solve that runs in groups, the server goes on with it
+  in one piece (`in_one_piece`), with the rounds it has.
 - What is free need not be in one stretch, and `hipMalloc` on Windows wants each
   block in one: with 14.5 GB free there was room for 16 blocks of 512 MB, or for
   three of 2 GB. A block without a stretch lies in the computer's memory, and no
@@ -586,5 +567,42 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
   to an eighth of the card.
 - NVIDIA's driver has the same blind spot on Windows. There `gpu/wddm.rs` asks
   NVIDIA's own library (NVML) what is really free, and that is what
-  `device::memory` gives.
+  `device::memory` gives; three players leave 12% of the card alone as well,
+  because the others may want more while a long solve runs.
 - `SOLVER_GPU_LEFT_GB` says how much is left, for tests, on any card.
+  `-p server card_lock` with `SOLVER_GPU_LEFT_GB=1.2` runs the lock tests in
+  groups.
+
+## Refining a heads-up line in Browse
+
+Server level 80 adds `/api/subgame/{look,solve,status,stop,undo}`. `look`
+belongs to a specific solve, lock revision and path. A worker solves a copy
+of the selected subtree, starting over behind rare actions. Applying the
+result also updates suit twins. Keep the last undo until another refinement
+is applied or the parent changes. Refuse conflicting edits and saves during
+refinement. Tests: `cargo test --release -p solver --lib subgame`,
+`cargo test --release -p server --bin gto-server subgame` and
+`node tools/test_subgame.mjs`.
+
+## Decisions with one action
+
+A player who can only check has nothing to learn, so with two players such a
+decision has no entries in the arenas: its `data_offset` is `NO_DATA`
+(`tree.rs`). It is still a decision with one child, which Browse shows and which
+can be locked. Everything that reads or writes arenas by node, on the processor
+or on any card, asks `Node::has_data()` first and passes reach and value straight
+through. In a kernel that is `node_na[n] == 1`; the plan's `node_data_off` holds
+`u64::MAX` there. A new engine that forgets it writes over another decision.
+A fit there (LEAST EXPLOITABLE) has nothing to do, so the card gets none
+(`GpuSolver::update_fits`): until 1.139.0 it refused the whole solve.
+
+After a street that ends where nobody can bet any more, the rest of the board is
+dealt as after an all-in call (`any_bet_possible_from`), so Browse goes on to the
+next card without showing Check, Check. Saves from before 1.136.0 keep the shape
+they were made with (`TreeConfig::single_action_rows`), and so does the data
+pool's memory estimate, which decides what a job draws. Programs before 1.136.0
+refuse newer saves ("does not fit its tree"). With 16-bit numbers on the card the
+two shapes round differently, because the rounding is drawn by node number.
+
+Tests: `tests/single_action_nodes.rs`, `tests/metal.rs` on a Mac, and
+`a_fit_where_there_is_one_action_changes_nothing` on a card.

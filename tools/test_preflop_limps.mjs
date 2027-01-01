@@ -4,9 +4,8 @@
 import assert from 'node:assert/strict';
 import { El } from './mini_dom.mjs';
 import { blindPosts } from '../web/js/preflop_blinds.js';
-import { createLimps, limpConfig, limpsFromConfig, usesLimpSeats } from '../web/js/preflop_limps.js';
+import { createLimps, limpConfig, limpsFromConfig, sameLimps, usesLimpSeats } from '../web/js/preflop_limps.js';
 import { positionsFor } from '../web/js/seat_names.js';
-import { unsupportedPreflopFeatures } from '../web/js/version.js';
 
 const six = positionsFor(6); // UTG HJ CO BTN SB BB
 const blinds = { smallBlind: 0.5, bigBlind: 1 };
@@ -111,6 +110,14 @@ scenario = { ...blinds };
 form.load({ positions: six, posts: [0, 0, 0, 0, 0.5, 1], limp: true, no_limp_seats: [0, 1, 2, 3] });
 assert.deepEqual([ticked(), lit()], ['some', 'SB']);
 
-// ----- a GTOpen program from before the setting would build limps for everyone -----
-assert.deepEqual(unsupportedPreflopFeatures({ server_level: 81 }, { limpSeats: true }), ['limps for some seats only']);
-assert.deepEqual(unsupportedPreflopFeatures({ server_level: 82 }, { limpSeats: true }), []);
+// ----- the scenario of a game: the same seats may limp, however they were picked -----
+const alike = (a, b) => sameLimps({ ...blinds, limp: true, ...a }, { ...blinds, limp: true, ...b }, six);
+const { limpSeats: _, ...before } = { limp: true, limpSeats: '' }; // a scenario from before the seats says yes or no
+assert.ok(alike(before, { limpSeats: '', noLimp: [] }));
+assert.ok(!alike({}, { limp: false }));
+assert.ok(alike({ limpSeats: 'sb' }, { limpSeats: 'pick', noLimp: ['UTG', 'HJ', 'CO', 'BTN'] }));
+assert.ok(!alike({ limpSeats: 'sb' }, {}) && !alike({ limpSeats: 'sb' }, { limp: false }));
+assert.ok(alike({ limpSeats: 'pick', noLimp: ['UTG', 'HJ', 'CO', 'BTN', 'SB'] }, { limp: false }));
+assert.ok(alike({ limpSeats: 'pick', noLimp: ['BB'] }, {}), 'it checks');
+assert.ok(!alike({}, { smallBlind: NaN }), 'half a number typed in is no error');
+console.log('preflop limps: ok');

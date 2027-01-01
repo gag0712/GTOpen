@@ -52,6 +52,7 @@ keeps solving three-player flops, which still count.
   flops that half of them start from (trees up to 80% of its memory).
 - Without a graphics card it works too: the generator then solves the turn
   spots with random ranges, a few seconds each on an ordinary processor.
+  AMD cards are not used for this yet: with one, it works in the same way.
 - [Rust](https://www.rust-lang.org/tools/install) and Git, set up as in the
   [README](../README.md#get-started). On Windows, also install the CUDA
   runtime compiler as described there (`python -m pip install --target .cuda-nvrtc nvidia-cuda-nvrtc-cu12`).
@@ -372,8 +373,7 @@ Anyone can upload, so every upload is checked before it is merged:
 - **A sample is re-solved.** The maintainer's machine re-solves three
   examples of every job and compares the values. For a job of turn spots it
   also solves one of the flops again and checks that the ranges come out the
-  same. Another version of GTOpen may price a rare hand of a turn spot
-  differently, so what counts there is the whole range. A failed check rejects
+  same. A failed check rejects
   the upload, and a contributor caught sending bad data has all of their
   data removed.
 - **Versions are pinned.** Each file records the generator version, the
@@ -411,8 +411,8 @@ picked, skipped or solved again. Examples go out a file at a time.
   "Set up" to keep these to yourself.
 
 Only a plain, finished solve is shared: none with a lock, a player model, a
-trust dial, tournament payouts, the bet size `e` or an all-in size with a limit
-(`a300`) in it, and none that stopped before it was accurate to 1% of the pot.
+trust dial, tournament payouts or a side game in it, and none that stopped
+before it was accurate to 1% of the pot.
 
 One option under "Set up", off unless you tick it, also solves each shared
 spot **once more on the pool's bet sizes** while nothing else is solving
@@ -434,8 +434,8 @@ the last files exactly as they left, and they stay on your PC in
 (and, outside My Hands, its pot and stack) are exactly what your Preflop Lab
 solve exported. A range you
 typed, pasted or edited is never sent, nor one from the Pre-solved GTO
-charts, nor a game with player models, a fixed hero or tournament payouts,
-nor a game solved for fewer than 50 rounds. So the rule of the dataset
+charts, nor a game with player models, a fixed hero, tournament payouts or a
+side game, nor a game solved for fewer than 50 rounds. So the rule of the dataset
 holds: every range in it was drawn by the generator or came out of a GTOpen
 solve.
 

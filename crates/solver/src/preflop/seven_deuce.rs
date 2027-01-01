@@ -18,6 +18,7 @@
 
 use super::{
     equity::{class_index, TieTable, NUM_CLASSES},
+    reach::Reach,
     removal, PNode, PreflopSolver, KIND_FOLD_WIN, KIND_POT_SHARE,
 };
 use crate::side_game::SideGame;
@@ -35,7 +36,7 @@ pub(crate) enum Decided {
 
 /// One terminal where a player can win the prize.
 pub(crate) struct Stake {
-    /// Read by the GPU engine.
+    /// Read by the engine in `gpu/`.
     #[cfg_attr(not(feature = "card"), allow(dead_code))]
     pub node: u32,
     pub decided: Decided,
@@ -126,7 +127,8 @@ impl SevenDeuce {
         })
     }
 
-    fn at(&self, node: usize) -> Option<&Stake> {
+    /// The prize at terminal `node`, if there is one.
+    pub fn at(&self, node: usize) -> Option<&Stake> {
         self.stakes.get(self.index[node] as usize)
     }
 }
@@ -229,36 +231,36 @@ impl PreflopSolver {
             .map_or(0.0, |corr| corr[h] as f64)
     }
 
-    /// What each hand of seat `p` pays for a seven-deuce prize when it gives
-    /// up the pot of terminal `node` and each of the others takes it alike
-    /// often, with 7-2 or without.
+    /// What each hand of seat `p` pays for the prize when it gives up the pot
+    /// that ends at terminal `node` and each of the others takes it alike often,
+    /// with 7-2 or without.
     pub(super) fn seven_deuce_given_up(
         &self,
         node: usize,
         p: usize,
-        reaches: &[Vec<f32>],
+        reaches: &[impl Reach],
     ) -> [f32; NUM_CLASSES] {
         let mut paid = [0f32; NUM_CLASSES];
         let Some(game) = &self.seven_deuce else {
             return paid;
         };
         let weights = self.cfg.card_removal.then(removal::weights);
-        let live = self.nodes[node].live & !(1 << p);
-        for q in (0..self.n).filter(|&q| live & (1 << q) != 0) {
+        let others = self.nodes[node].live & !(1 << p);
+        for q in (0..self.n).filter(|&q| others & (1 << q) != 0) {
             // what is left of q's range once p holds its cards
-            let mut mass = [0f64; NUM_CLASSES];
+            let mut mass = [1f64; NUM_CLASSES];
             if weights.is_some() {
-                removal::conditioned_mass(&reaches[q], &mut mass);
+                reaches[q].thin(&mut mass);
             } else {
-                mass.fill(reaches[q].iter().map(|&x| x as f64).sum());
+                mass.fill(reaches[q].mass() as f64);
             }
             for (h, paid) in paid.iter_mut().enumerate().filter(|(h, _)| mass[*h] > 0.0) {
                 let holds = |&c: &usize| {
                     let weight = weights.map_or(1.0, |w| w[c * NUM_CLASSES + h] as f64);
-                    reaches[q][c] as f64 * weight / mass[h]
+                    reaches[q].weights()[c] as f64 * weight / mass[h]
                 };
-                let often = game.classes.iter().map(holds).sum::<f64>() / live.count_ones() as f64;
-                *paid += (game.amount as f64 * often) as f32;
+                let often = game.classes.iter().map(holds).sum::<f64>();
+                *paid += (game.amount as f64 * often / others.count_ones() as f64) as f32;
             }
         }
         paid
@@ -272,7 +274,7 @@ impl PreflopSolver {
         game: &SevenDeuce,
         node: usize,
         p: usize,
-        reaches: &[Vec<f32>],
+        reaches: &[impl Reach],
         prob: &[f64; NUM_CLASSES],
         out: &mut [f32],
     ) {
@@ -284,7 +286,8 @@ impl PreflopSolver {
         // odds against `k` (an index into `classes`) at a showdown with seat r's range
         let against = |k: usize, r: usize| -> f64 {
             let (mut won, mut all) = (0f64, 0f64);
-            for (j, &x) in reaches[r].iter().enumerate().filter(|(_, &x)| x > 0.0) {
+            let range = reaches[r].weights().iter().enumerate();
+            for (j, &x) in range.filter(|&(_, &x)| x > 0.0) {
                 let d = x as f64 * weight(game.classes[k], j);
                 all += d;
                 won += d * game.beats[k * NUM_CLASSES + j] as f64;
@@ -302,8 +305,9 @@ impl PreflopSolver {
             let (mut mean, mut all) = (0f64, 0f64);
             for h in (0..NUM_CLASSES).filter(|&h| prob[h] > 0.0) {
                 edge[h] = (out[h] as f64 / prob[h] + nd.invested[p]) / nd.pot;
-                mean += reaches[p][h] as f64 * edge[h];
-                all += reaches[p][h] as f64;
+                let held = reaches[p].weights()[h] as f64;
+                mean += held * edge[h];
+                all += held;
             }
             let mean = if all > 0.0 {
                 mean / all
@@ -341,12 +345,13 @@ impl PreflopSolver {
             // what is left of q's range once p holds its cards
             let mut mass = [0f64; NUM_CLASSES];
             if weights.is_some() {
-                removal::conditioned_mass(&reaches[q], &mut mass);
+                mass.fill(1.0);
+                reaches[q].thin(&mut mass);
             } else {
-                mass.fill(reaches[q].iter().map(|&x| x as f64).sum());
+                mass.fill(reaches[q].mass() as f64);
             }
             for (k, &c) in game.classes.iter().enumerate() {
-                let holds = reaches[q][c] as f64;
+                let holds = reaches[q].weights()[c] as f64;
                 if holds <= 0.0 {
                     continue;
                 }

@@ -76,9 +76,18 @@ fn encode_writer(maps: &mut Maps, deck: &CoupledDeck, batch: usize) {
     }
 }
 
-/// The same encoded rows for a solve in parts. Its CDF allocation is
-/// already packed, so it never needs the ordinary engine's promotion.
-pub(in super::super) fn side_pot_tables(
+/// Whether side pots have a reader of their own on the packed tables of this
+/// engine. The exact three-way engine prices some of these layers separately:
+/// it keeps its existing reader, so that no layer is paid twice.
+pub(crate) fn packs_side_pots(g: &PreflopGpu) -> bool {
+    g.sp_ncoupled > 0
+        && g.three_way.is_none()
+        && g.np <= 9
+        && sample_rotation::whole_batches(g.mw_batch as usize)
+}
+
+/// `host_tables` for that reader and its writer.
+pub(crate) fn side_pot_tables(
     deck: &CoupledDeck,
     batch: usize,
 ) -> (Vec<u32>, Vec<u32>, Vec<u32>, u32) {
@@ -119,20 +128,19 @@ fn encoded_writer_covers_each_rank_boundary_in_every_batch() {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "preflop-research"))]
 pub(crate) fn set_failure_stage(stage: u32) {
     FAIL_STAGE.set(stage);
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "preflop-research"))]
 thread_local! {static FAIL_STAGE:std::cell::Cell<u32>=const{std::cell::Cell::new(0)};}
-#[cfg(test)]
-pub(in super::super) fn fault(stream: &Arc<CudaStream>, stage: u32) -> Result<(), String> {
+#[cfg(all(test, feature = "preflop-research"))]
+fn fault(g: &PreflopGpu, stage: u32) -> Result<(), String> {
     if FAIL_STAGE.get() != stage {
         return Ok(());
     }
     FAIL_STAGE.set(0);
-    let err = stream.alloc_zeros::<u8>(1usize << 50).unwrap_err();
-    #[cfg(not(feature = "rocm"))]
+    let err = unsafe { g.stream.alloc::<u8>(1usize << 50) }.unwrap_err();
     assert_eq!(err.0, sys::CUresult::CUDA_ERROR_OUT_OF_MEMORY);
     Err(format!("C24 allocation stage {stage}: {}", e(err)))
 }
@@ -147,37 +155,8 @@ pub(crate) fn compatible(g: &PreflopGpu) -> bool {
         && g.static_cdf.is_none()
         && g.research_exact_reuse.is_none()
         && g.research_cohorts.is_none()
-        && g.rnr.is_none()
-        && g.compact_cdf_compatible()
+        && g.compact_rows()
         && (1..=32).contains(&g.mw_batch)
-}
-
-/// `kernel_source` compiled for this card, once per process.
-pub(crate) fn compiled(
-    ctx: &Arc<CudaContext>,
-    sides: bool,
-) -> Result<crate::device::nvrtc::Ptx, String> {
-    static PTX: [std::sync::OnceLock<Result<crate::device::nvrtc::Ptx, String>>; 2] =
-        [const { std::sync::OnceLock::new() }; 2];
-    PTX[sides as usize]
-        .get_or_init(|| {
-            crate::gpu::ensure_cuda()?;
-            let (major, minor) = ctx.compute_capability().map_err(e)?;
-            let arch: &'static str = Box::leak(format!("compute_{major}{minor}").into_boxed_str());
-            crate::device::nvrtc::compile_ptx_with_opts(
-                if sides {
-                    side_pot_source()?
-                } else {
-                    kernel_source()?
-                },
-                crate::device::nvrtc::CompileOptions {
-                    arch: Some(arch),
-                    ..Default::default()
-                },
-            )
-            .map_err(e)
-        })
-        .clone()
 }
 
 pub(crate) fn promote(
@@ -193,10 +172,10 @@ pub(crate) fn promote(
         .checked_mul(g.mw_batch as usize)
         .and_then(|x| x.checked_mul(170))
         .ok_or("C24 original capacity overflow")?;
-    if g.d_mw_cdf.len() != expected && !(g.sp_ncoupled > 0 && g.d_mw_cdf.is_empty()) {
+    if g.d_mw_cdf.len() != expected {
         return Err("C24 CDF allocation must match its unchanged batch".into());
     }
-    let sides = g.sp_ncoupled > 0;
+    let sides = packs_side_pots(&g);
     let deck = s.multiway.as_ref().ok_or("C24 fixed ranks missing")?;
     let mut maps = Maps::with_batch(deck, g.mw_batch as usize);
     if sides {
@@ -206,47 +185,58 @@ pub(crate) fn promote(
         .checked_mul(maps.stride as usize)
         .ok_or("C24 packed capacity overflow")?;
     narrow_offsets::check_elements(elements)?;
-    let original_bytes = expected * 4;
+    let original_bytes = g.d_mw_cdf.len() * 4;
     let metadata = (maps.prefix.len() + maps.hand.len() + maps.offsets.len()) * 4;
     let before: usize = ordinary_buffer_bytes(&g).values().sum();
     let final_bytes = before
-        .checked_sub(g.d_mw_cdf.len() * 4)
+        .checked_sub(original_bytes)
         .and_then(|x| x.checked_add(elements * 4))
         .and_then(|x| x.checked_add(metadata))
         .ok_or("C24 budget overflow")?;
     let reserve = 256 * 1024 * 1024;
-    if final_bytes as u128 + reserve as u128 > budget as u128 * 1_000_000 {
+    // (what the payouts, side pots and exact three-way pots take is not among
+    // the buffers counted above)
+    let words = |lens: &[usize]| 4 * lens.iter().sum::<usize>();
+    let side_pots = words(&[
+        g.d_sp_terms.len(),
+        g.d_sp_start.len(),
+        g.d_sp_amount.len(),
+        g.d_sp_mask.len(),
+        g.d_sp_bal.len(),
+        g.d_sp_prob.len(),
+    ]);
+    let exact = g.three_way.as_ref().map_or(0, |t| t.bytes());
+    let with_these = final_bytes + icm::IcmGpu::bytes(s) + side_pots + exact;
+    if with_these as u128 + reserve as u128 > budget as u128 * 1_000_000 {
         return Err("C24 final allocation exceeds reserved budget".into());
     }
-    let (free, _) = crate::device::memory(&g._ctx)
-        .ok_or_else(|| "the graphics card's memory could not be read".to_string())?;
-    let extra = (elements * 4).saturating_sub(g.d_mw_cdf.len() * 4);
-    if (metadata + extra + reserve) as u64 > free {
+    let (free, _) =
+        crate::device::memory(&g._ctx).ok_or("the graphics card's memory could not be read")?;
+    if (metadata + reserve) as u64 > free {
         return Err("C24 metadata construction lacks free-memory reserve".into());
     }
     let prefix = g.stream.clone_htod(&maps.prefix).map_err(e)?;
     let hand = g.stream.clone_htod(&maps.hand).map_err(e)?;
     let offsets = g.stream.clone_htod(&maps.offsets).map_err(e)?;
-    #[cfg(test)]
-    fault(&g.stream, 1)?;
+    #[cfg(all(test, feature = "preflop-research"))]
+    fault(&g, 1)?;
     g.stream.synchronize().map_err(e)?;
     let empty = g.stream.null::<f32>().map_err(e)?;
     drop(std::mem::replace(&mut g.d_mw_cdf, empty));
     g.stream.synchronize().map_err(e)?;
-    #[cfg(test)]
-    fault(&g.stream, 2)?;
+    #[cfg(all(test, feature = "preflop-research"))]
+    fault(&g, 2)?;
     g.d_mw_cdf = g.stream.alloc_zeros::<f32>(elements).map_err(e)?;
-    #[cfg(test)]
-    fault(&g.stream, 3)?;
-    let ptx = compiled(&g._ctx, sides)?;
-    let module = g._ctx.load_module(ptx.clone()).map_err(e)?;
-    let writer = module
-        .load_function(if sides {
-            "pf_side_pot_cdf"
+    #[cfg(all(test, feature = "preflop-research"))]
+    fault(&g, 3)?;
+    let source = || {
+        if sides {
+            side_pot_source()
         } else {
-            "pf_ordinary_static_cdf"
-        })
-        .map_err(e)?;
+            kernel_source()
+        }
+    };
+    let module = crate::gpu::programs::module(&g._ctx, source()?)?;
     let side_pots = sides
         .then(|| {
             module
@@ -254,11 +244,19 @@ pub(crate) fn promote(
                 .map_err(e)
         })
         .transpose()?;
+    let writer = module
+        .load_function(if sides {
+            "pf_side_pot_cdf"
+        } else {
+            "pf_ordinary_static_cdf"
+        })
+        .map_err(e)?;
     let terminal = module
         .load_function("pf_ordinary_static_terminal")
         .map_err(e)?;
     #[cfg(all(test, feature = "preflop-research"))]
     if let Ok(folder) = std::env::var("PREFLOP_GPU_ORDINARY_STATIC_OUTPUT") {
+        let ptx = crate::gpu::programs::compiled(&g._ctx, source()?)?;
         let folder = std::path::PathBuf::from(folder);
         std::fs::create_dir_all(&folder).map_err(e)?;
         let file = folder.join("candidate.ptx");
@@ -266,15 +264,7 @@ pub(crate) fn promote(
             assert_eq!(std::fs::read_to_string(file).unwrap(), ptx.to_src());
         } else {
             std::fs::write(file, ptx.to_src()).map_err(e)?;
-            std::fs::write(
-                folder.join("candidate.cu"),
-                if sides {
-                    side_pot_source()?
-                } else {
-                    kernel_source()?
-                },
-            )
-            .map_err(e)?;
+            std::fs::write(folder.join("candidate.cu"), source()?).map_err(e)?;
             let mut resources = Vec::new();
             for (name, f) in [("writer", &writer), ("terminal", &terminal)] {
                 resources.push(json!({"kernel":name,"registers":f.num_regs().map_err(e)?,"shared_bytes":f.shared_size_bytes().map_err(e)?,"local_bytes":f.local_size_bytes().map_err(e)?}));
@@ -287,12 +277,12 @@ pub(crate) fn promote(
         }
     }
     g.static_cdf = Some(Packed {
+        side_pots,
         prefix,
         hand,
         offsets,
         writer,
         terminal,
-        side_pots,
         stride: maps.stride,
         original_bytes,
     });

@@ -21,7 +21,6 @@ use super::{
 };
 use crate::{
     cfr::{Algorithm, Discounts, RunOptions},
-    exit::Exit,
     scratch::Buf,
     store::{decode_i16, decode_u16, Storage, Store},
     tree::Action,
@@ -103,6 +102,34 @@ fn decoded(store: &Store, b: Block) -> Buf {
 enum Pass {
     Train(Discounts),
     Measure,
+}
+
+/// Lets a long traversal be left before its end. Asked before every card
+/// that is dealt: a river has none and always runs to its end.
+pub(super) struct Exit<'a> {
+    quit: &'a (dyn Fn() -> bool + Sync),
+    /// Some branch was skipped, so what its ancestors add up is not whole.
+    left: AtomicBool,
+}
+
+impl<'a> Exit<'a> {
+    pub(super) fn when(quit: &'a (dyn Fn() -> bool + Sync)) -> Self {
+        Self {
+            quit,
+            left: AtomicBool::new(false),
+        }
+    }
+
+    pub(super) fn left(&self) -> bool {
+        self.left.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn now(&self) -> bool {
+        if !self.left() && (self.quit)() {
+            self.left.store(true, Ordering::Relaxed);
+        }
+        self.left()
+    }
 }
 
 pub struct Mw4Solver {
@@ -326,7 +353,7 @@ impl Mw4Solver {
             self.pred = None;
         }
         self.dirty = self.iso && self.spot.group.len() > 1;
-        let disc = Discounts::multiway(self.algo, self.spot.board.len(), next, 0);
+        let disc = discounts(self.algo, &self.spot, next);
         for p in 0..NP {
             // Average conditional on holding each hand. Its prior cancels
             // as well, leaving only this player's action probabilities.
@@ -509,21 +536,22 @@ impl Mw4Solver {
                         values.extend_from_slice(&v[..nh]);
                     }
                 }
-                if actor == p && free {
-                    if let Pass::Train(disc) = pass {
-                        let own = self.unblocked(p, b, reach[p]);
-                        self.update(block, disc, &sigma, &own, &values, &out);
-                    }
+                if actor == p
+                    && free
+                    && let Pass::Train(disc) = pass
+                {
+                    let own = self.unblocked(p, b, reach[p]);
+                    self.update(block, disc, &sigma, &own, &values, &out);
                 }
             }
         }
         // Roundoff at a near-indifference must not split suit twins.
-        if self.iso {
-            if let Some(m) = &b.mirrors {
-                for row in out.chunks_exact_mut(nh) {
-                    for (i, &j) in m[p].iter().enumerate() {
-                        row[i] = row[j];
-                    }
+        if self.iso
+            && let Some(m) = &b.mirrors
+        {
+            for row in out.chunks_exact_mut(nh) {
+                for (i, &j) in m[p].iter().enumerate() {
+                    row[i] = row[j];
                 }
             }
         }
@@ -555,8 +583,11 @@ impl Mw4Solver {
         }
         match node.kind {
             Kind::Fold | Kind::Showdown => {}
-            // After an all-in only cards are left, no decision.
-            Kind::Chance(child) if self.spot.tree.nodes[child].actions.is_empty() => {}
+            // After an all-in only cards are left, no decision. The one before it may
+            // have no other card behind it, and must not be learned after a stop.
+            Kind::Chance(child) if self.spot.tree.nodes[child].actions.is_empty() => {
+                exit.now();
+            }
             Kind::Chance(child) => {
                 let (deals, _) = self.spot.deals(board, false);
                 deals.par_iter().enumerate().for_each(|(i, d)| {
@@ -808,6 +839,18 @@ impl Mw4Solver {
         }
         self.dirty = false;
     }
+}
+
+/// How much of what was learned before iteration `next` still counts in it, on
+/// the processor and on a graphics card.
+///
+/// Regrets fade at the published pace here. The growing one, which saves two
+/// and three players up to a fifth of the iterations
+/// (`Discounts::for_iteration`), costs four some: 7 turns took 14, 6 and 11%
+/// more of them to 0.5, 0.3 and 0.1% of the pot (2026-12-28; from 15% fewer to
+/// 44% more).
+pub(super) fn discounts(algo: Algorithm, spot: &Mw4Spot, next: u32) -> Discounts {
+    Discounts::for_solve(algo.published(), spot.board.len(), next)
 }
 
 fn times(reach: &[f64], sigma: &[f32]) -> Vec<f64> {

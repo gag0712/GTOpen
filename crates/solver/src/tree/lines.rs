@@ -308,14 +308,14 @@ impl Lines {
         if !passes.is_empty() {
             let facing = state.high > state.base;
             let next_state = if facing || state.checked {
-                if state.high == stack {
-                    if let Some(c) = passes.iter().find(|c| !c.rest.is_empty()) {
-                        let cmd = if c.cut { "remove_line" } else { "add_line" };
-                        return Err(format!(
-                            "{cmd} {}: the line goes on after an all-in call",
-                            c.index
-                        ));
-                    }
+                if state.high == stack
+                    && let Some(c) = passes.iter().find(|c| !c.rest.is_empty())
+                {
+                    let cmd = if c.cut { "remove_line" } else { "add_line" };
+                    return Err(format!(
+                        "{cmd} {}: the line goes on after an all-in call",
+                        c.index
+                    ));
                 }
                 LineState {
                     street: state.street + 1,
@@ -443,14 +443,21 @@ pub(super) trait Changes: Copy {
     fn bet_state(self, st: &BuildState, action: Action) -> (BuildState, Self) {
         (st.after(action), self)
     }
-    fn called(self, st: &BuildState, to: f64, config: &TreeConfig) -> ([f64; 2], bool, Self) {
+    /// Chips under `eps` are none (`TreeBuilder::eps`).
+    fn called(
+        self,
+        st: &BuildState,
+        to: f64,
+        config: &TreeConfig,
+        eps: f64,
+    ) -> ([f64; 2], bool, Self) {
         let me = st.to_act as usize;
         let opp = 1 - me;
         let mut put = st.put;
         put[me] += to - st.street_bet[me];
         let stack_after = config.effective_stack - (put[me] - config.starting_pot / 2.0);
         let opp_stack_after = config.effective_stack - (put[opp] - config.starting_pot / 2.0);
-        let allin = stack_after <= 1e-6 || opp_stack_after <= 1e-6;
+        let allin = stack_after <= eps || opp_stack_after <= eps;
         (put, allin, self)
     }
     fn remaining_stack(self, st: &BuildState, config: &TreeConfig) -> f64 {
@@ -542,7 +549,13 @@ impl Changes for LineWalk<'_> {
         (next, self)
     }
 
-    fn called(mut self, st: &BuildState, _to: f64, config: &TreeConfig) -> ([f64; 2], bool, Self) {
+    fn called(
+        mut self,
+        st: &BuildState,
+        _to: f64,
+        config: &TreeConfig,
+        _eps: f64,
+    ) -> ([f64; 2], bool, Self) {
         // Both have put in the same amount. Computing from root avoids
         // accumulating rounding error against a large starting pot.
         let me = st.to_act as usize;

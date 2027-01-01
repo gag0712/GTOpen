@@ -5,9 +5,10 @@
 
 import { cardToString } from './cards.js';
 import { cardsHtml as cards } from './hand_table.js';
+import { pressed } from './line_keys.js';
 import {
   TYPES, SAY, WATCH, WATCH_USUAL, PLAYERS_A_ROUND, typesOf, tableFor, dealPlayer, evidence, judge, verdict, costWords,
-  cuesFor, against, handWords, madeWords, foldedWords, readsSum, readsRecord, mixedWords, wholeCost,
+  cuesFor, against, handWords, madeWords, foldedWords, readsSum, readsRecord, mixedWords,
 } from './reads_deck.js';
 
 const WATCH_KEY = 'gtopen-reads-watch';
@@ -15,11 +16,10 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const dot = (label, tip) => `<button type="button" class="info-dot" data-tip-click aria-label="${esc(label)}" data-tip="${esc(tip)}">?</button>`;
 // a sentence with its "?": the mark stays with the last word when the line breaks
 const asked = (text, label, tip) => { const i = text.lastIndexOf(' ') + 1; return `${esc(text.slice(0, i))}<span class="nw">${esc(text.slice(i))}${dot(label, tip)}</span>`; };
-// how likely a type is: never 0 or 100%, because hands never rule a type out
-const pc = x => (x < 0.005 ? '&lt;1%' : x >= 0.995 ? '&gt;99%' : `${Math.round(x * 100)}%`);
+const pc = x => `${Math.round(x * 100)}%`;
 
 const TIPS = {
-  watch: 'More hands say more. Going by the hands alone, the best guess is right 55% of the time after 12 hands, 71% after 25 and 87% after 60.',
+  watch: 'More hands say more. Going by the hands alone, the best guess is right about 6 times in 10 after 12 hands, 7 times in 10 after 25 and 9 times in 10 after 60.',
   chance: 'Worked out from these hands alone, with every type as likely as the next before the first one: that is how they are dealt here. At a real table some are far more common than others, a fish more than a maniac.',
   cues: 'How often each type does what comes from real players (25 to 50NL online, 2009). How weak or strong the shown cards are for a type is worked out from that, so take it as a rule of thumb.',
   cost: 'From the study of these types: eight players, 200 bb deep, $2/$5. It is what the wrong plan loses on the button in 100 hands when everybody else is of this player’s type. At a mixed table it is less.',
@@ -150,13 +150,13 @@ export function initReads({ el, list, sentence, pick, draw, go, active, keep }) 
   // ------------------------------------------------------------- how it went --
 
   function endHtml() {
-    const { R } = S, sum = sumOf(R), cost = wholeCost(sum.lost), wrong = sum.small + sum.big, mixed = mixedWords(sum);
+    const { R } = S, sum = sumOf(R), whole = Math.round(sum.lost), wrong = sum.small + sum.big, mixed = mixedWords(sum);
     const right = sum.right === sum.done && sum.done > 1 ? `You read <b>all ${sum.done}</b> players right.`
       : `You read <b>${sum.right} of ${sum.done}</b> ${sum.done === 1 ? 'player' : 'players'} right${sum.fair ? `, and ${sum.fair === 1 ? 'one' : sum.fair} more as well as the hands allowed` : ''}.`;
-    const short = `${right} ${wrong ? `Your reads cost <b>${cost === '<1' ? 'under 1' : cost}&nbsp;bb/100</b> on average.` : 'Your reads cost you nothing.'}${mixed ? ` <span class="bad">${esc(mixed)}</span>` : ''}`;
+    const short = `${right} ${wrong ? `Your reads cost <b>${whole || 'under 1'}&nbsp;bb/100</b> on average.` : 'Your reads cost you nothing.'}${mixed ? ` <span class="bad">${esc(mixed)}</span>` : ''}`;
     const tile = (label, n, unit = '') => `<div><small>${label}</small><b>${n}${unit ? `<em>${unit}</em>` : ''}</b></div>`;
     const tiles = tile('Right', sum.right, `of ${sum.done}`) + tile('As good as right', sum.fair) +
-      tile('Mistakes', wrong, !sum.big ? '' : wrong === 1 ? 'a costly one' : `${sum.big} of them costly`) + tile('Cost per player', esc(cost), 'bb/100');
+      tile('Mistakes', wrong, !sum.big ? '' : wrong === 1 ? 'a costly one' : `${sum.big} of them costly`) + tile('Cost per player', wrong ? whole || '&lt;1' : 0, 'bb/100');
     const rows = R.players.map((p, i) => {
       const { j } = p;
       if (!j) return '';
@@ -186,7 +186,8 @@ export function initReads({ el, list, sentence, pick, draw, go, active, keep }) 
     if (!active() || !S.R || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
     if (e.target.closest?.('input, select, textarea')) return;
     const p = now();
-    if (p && !p.j && /^[1-7]$/.test(e.key)) { e.preventDefault(); guess(+e.key - 1); }
+    const key = pressed(e);
+    if (p && !p.j && /^[1-7]$/.test(key)) { e.preventDefault(); guess(+key - 1); }
     if (p?.j && (e.key === ' ' || e.key === 'Enter') && !e.target.closest?.('button, a')) { e.preventDefault(); on(); }
   });
 

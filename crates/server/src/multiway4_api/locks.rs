@@ -3,7 +3,7 @@
 //! restore the original frequencies, not freeze the newly solved strategy.
 
 use super::{history as ribbon, lock_unpoisoned, with_game, ApiError, Game, NodeRequest, Session};
-use crate::multiway_api::{mw_lock_edit_label, MwLockRequest};
+use crate::{lock_edit_label, LockRequest};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -223,13 +223,14 @@ impl LockBook {
         Ok(book)
     }
 
-    fn history(&self) -> LockHistoryView {
+    fn history(&self, session: &Session) -> LockHistoryView {
         let labels = |edits: &[Edit]| edits.iter().rev().map(|e| e.label.clone()).collect();
         LockHistoryView {
             undo: labels(&self.undo),
             redo: labels(&self.redo),
             profile_players: vec![],
             locked_nodes: self.len(),
+            locks_moved: lock_unpoisoned(&session.status).locks_moved,
         }
     }
 
@@ -287,7 +288,7 @@ impl LockBook {
         Ok(())
     }
 
-    fn apply(&mut self, s: &mut Mw4Solver, req: MwLockRequest) -> Result<usize, String> {
+    fn apply(&mut self, s: &mut Mw4Solver, req: LockRequest) -> Result<usize, String> {
         let steps = ribbon(s.spot(), &req.path)?;
         let who = steps
             .last()
@@ -341,7 +342,7 @@ impl LockBook {
             }
         }
         let frozen = changes.len() - 1;
-        self.record(mw_lock_edit_label(&req.mode, &at, frozen), changes);
+        self.record(lock_edit_label(&req.mode, &at, frozen), changes);
         Ok(frozen)
     }
 }
@@ -358,11 +359,11 @@ fn edited(game: &Game, session: &Session) {
     st.invalidate_accuracy();
 }
 
-pub(super) async fn lock(Json(req): Json<MwLockRequest>) -> Result<Json<Value>, ApiError> {
+pub(super) async fn lock(Json(req): Json<LockRequest>) -> Result<Json<Value>, ApiError> {
     with_game(true, move |g, st| {
         let frozen = g.locks.apply(&mut g.solver, req)?;
         edited(g, st);
-        Ok(json!({"ok": true, "frozen": frozen, "history": g.locks.history()}))
+        Ok(json!({"ok": true, "frozen": frozen, "history": g.locks.history(st)}))
     })
     .await
 }
@@ -376,7 +377,7 @@ pub(super) async fn unlock(Json(req): Json<NodeRequest>) -> Result<Json<Value>, 
             g.locks.record(format!("Unlock · {name}"), vec![change]);
             edited(g, st);
         }
-        Ok(json!({"ok": true, "removed": removed, "history": g.locks.history()}))
+        Ok(json!({"ok": true, "removed": removed, "history": g.locks.history(st)}))
     })
     .await
 }
@@ -397,7 +398,7 @@ pub(super) async fn clear() -> Result<Json<Value>, ApiError> {
             g.locks.record("Clear all locks".into(), changes);
             edited(g, st);
         }
-        Ok(json!({"ok": true, "removed": removed, "history": g.locks.history()}))
+        Ok(json!({"ok": true, "removed": removed, "history": g.locks.history(st)}))
     })
     .await
 }
@@ -424,13 +425,14 @@ pub(super) async fn detail() -> Result<Json<LocksView>, ApiError> {
         Ok(LocksView {
             locks,
             profile: [0; 2],
+            print: g.solver.locks_print(),
         })
     })
     .await
 }
 
 pub(super) async fn history() -> Result<Json<LockHistoryView>, ApiError> {
-    with_game(false, |g, _| Ok(g.locks.history())).await
+    with_game(false, |g, st| Ok(g.locks.history(st))).await
 }
 
 async fn step(undo: bool) -> Result<Json<Value>, ApiError> {
@@ -454,7 +456,7 @@ async fn step(undo: bool) -> Result<Json<Value>, ApiError> {
         } else {
             None
         };
-        Ok(json!({"ok": true, "label": label, "history": g.locks.history()}))
+        Ok(json!({"ok": true, "label": label, "history": g.locks.history(st)}))
     })
     .await
 }

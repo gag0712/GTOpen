@@ -4,7 +4,18 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <script src="js/viewport.js"></script>
-<script src="js/site_data.js"></script>
+<!-- a browser set to keep no site data refuses localStorage itself, and the page would
+     stop where it asks first: then it remembers for this visit only -->
+<script>
+try { localStorage.getItem(''); } catch {
+  const kept = new Map();
+  Object.defineProperty(window, 'localStorage', { value: {
+    getItem: key => kept.get(key) ?? null,
+    setItem: (key, value) => { kept.set(key, String(value)); },
+    removeItem: key => { kept.delete(key); },
+  } });
+}
+</script>
 <title>GTOpen — Poker Solver</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2016%2016'%3E%3Crect%20width='16'%20height='16'%20rx='3'%20fill='%23141414'/%3E%3Cpath%20fill='%232fc26e'%20d='M8%201.6C6%204.2%203.2%205.6%203.2%208.3a2.4%202.4%200%200%200%203.9%201.9C7%2011.4%206.4%2012.5%205.5%2013.6c-.2.2%200%20.4.2.4h4.6c.2%200%20.4-.2.2-.4-.9-1.1-1.5-2.2-1.6-3.4a2.4%202.4%200%200%200%203.9-1.9C12.8%205.6%2010%204.2%208%201.6z'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -44,7 +55,7 @@
       <b>Share my solves with the public pool</b>
       <button id="share-switch" class="sh-switch" type="button" role="switch" aria-checked="false" aria-label="Share my solves"><span id="share-switch-word">OFF</span><i class="sh-sw big" aria-hidden="true"></i></button>
     </div>
-    <p>Each flop you solve with ranges from a Preflop Lab solve is added, just as you solved it, to the public training data behind the Preflop Lab&rsquo;s flop values. Nothing is solved a second time. No account is needed. <button type="button" class="info-dot" aria-label="Which flops are shared" data-tip="Only flops whose two ranges came out of a GTOpen Preflop Lab solve as they are. A flop with ranges you typed, pasted or edited, or from the Pre-solved GTO charts, is never sent: the public data only holds ranges GTOpen solved.&#10;Only a plain, finished solve is sent: none with a lock, a player model or tournament payouts, and none stopped before it was accurate to 1% of the pot.&#10;Every file is checked by the pool before it is added.">?</button></p>
+    <p>Each flop you solve with ranges from a Preflop Lab solve is added, just as you solved it, to the public training data behind the Preflop Lab&rsquo;s flop values. Nothing is solved a second time. No account is needed. <button type="button" class="info-dot" aria-label="Which flops are shared" data-tip="Only flops whose two ranges came out of a GTOpen Preflop Lab solve as they are. A flop with ranges you typed, pasted or edited, or from the Pre-solved GTO charts, is never sent: the public data only holds ranges GTOpen solved.&#10;Only a plain, finished solve is sent: none with a lock, a player model, tournament payouts or a side game, and none stopped before it was accurate to 1% of the pot.&#10;Every file is checked by the pool before it is added.">?</button></p>
     <p id="share-old" class="sh-old hidden">Restart GTOpen to share this way. The program running now is older: it solves each spot once more on the pool&rsquo;s bet sizes and sends that.</p>
     <div class="sh-two">
       <i class="yes">SENT</i><span>The flop, both ranges, pot, stacks, rake, the bet sizes of your solve and the solved values. Anonymous unless you give a name.</span>
@@ -101,10 +112,10 @@
     <div class="setup-heading">
       <div><h1>Setup/Solve Postflop</h1></div>
       <span class="setup-format">
-        <span class="seg-cap" data-tip="How many players are in the hand. Find best size and other bet sizes are available with two players; Why, the turn and river reports and flop reports work with two and three.">PLAYERS</span>
+        <span class="seg-cap" data-tip="How many players are in the hand. Two is the heads-up solver. Three and four are in beta: find best size is for two players only for now, and four play turns, rivers and flops with short stacks.">PLAYERS</span>
         <span class="seg" id="seg-players" role="group" aria-label="Number of players">
-          <button type="button" data-v="2" class="active" aria-pressed="true" data-tip="Two players (heads-up).">2</button><button type="button" data-v="3" aria-pressed="false" data-tip="Three players. In beta: find best size and other bet sizes are for two players only for now.">3 <small>BETA</small></button>
-          <button type="button" id="players-four" class="hidden" disabled data-v="4" aria-pressed="false" data-tip="Four players. In beta, for turns, rivers and flops with short stacks: a flop with deep stacks needs too much memory. Find best size and other bet sizes are for two players only for now, Why, the turn and river reports and flop reports for two and three.">4 <small>BETA</small></button>
+          <button type="button" data-v="2" class="active" aria-pressed="true" data-tip="Two players (heads-up).">2</button><button type="button" data-v="3" aria-pressed="false" data-tip="Three players. In beta: find best size is for two players only for now.">3 <small>BETA</small></button>
+          <button type="button" id="players-four" class="hidden" disabled data-v="4" aria-pressed="false" data-tip="Four players. In beta, for turns, rivers and flops with short stacks: a flop with deep stacks needs too much memory. Why, the turn and river reports, Reports, Practice and side games are for two and three players only for now.">4 <small>BETA</small></button>
         </span>
         <span>FLOP / TURN / RIVER</span>
       </span>
@@ -135,7 +146,7 @@
               <button id="range-clear" class="btn ghost">clear</button>
               <button id="range-all" class="btn ghost">fill 100%</button>
             </div>
-            <textarea id="range-text" aria-label="Range text" spellcheck="false" data-tip="Examples: AA · TT+ · A5s-A2s · 99-66 · ATs+ · KQo · AhKh (exact combo) · QQ:0.5 (50% weight) · [50]QQ,JJ[/50] (50% for all of them). Later entries overwrite earlier ones. Ranges copied from PioSOLVER, GTO+, GTO Wizard, Flopzilla or Equilab can be pasted as they are. A whole PioSOLVER tree pasted here opens as one." placeholder="AA,AKs,KQs:0.5,A5s-A2s,JJ-88…"></textarea>
+            <textarea id="range-text" aria-label="Range text" spellcheck="false" data-tip="Examples: AA · TT+ · A5s-A2s · 99-66 · ATs+ · KQo · AhKh (exact combo) · QQ:0.5 (50% weight) · [50]QQ,JJ[/50] (50% for all of them). Later entries overwrite earlier ones. Ranges copied from PioSOLVER, GTO+, GTO Wizard, Flopzilla or Equilab can be pasted as they are. A whole PioSOLVER tree pasted here is opened as one." placeholder="AA,AKs,KQs:0.5,A5s-A2s,JJ-88…"></textarea>
             <div class="btn-row">
               <button id="range-apply-text" class="btn" data-tip="Replaces this player's entire range with the text. If a part of it cannot be read, the range stays as it was and the part is named.">apply text</button>
               <button type="button" id="range-undo" class="btn ghost" disabled>↶ undo</button>
@@ -181,7 +192,7 @@
           </fieldset>
           <fieldset class="field-group">
             <legend>All-in</legend>
-            <label data-tip="A bet or raise committing this much of the remaining stack becomes all-in; 100 = only a full-stack commitment.">All-in threshold % <input type="number" id="cfg-allinthr" value="67" min="0" max="100" step="any"></label>
+            <label data-tip="A bet or raise committing this much of the remaining stack, or of what the others have left if that is less, becomes all-in; 100 = only a full-stack commitment.">All-in threshold % <input type="number" id="cfg-allinthr" value="67" min="0" max="100" step="any"></label>
             <label class="only-3" data-tip="How many raises a street allows after the first bet. 2 = bet, raise, re-raise.">Max raises <input type="number" id="cfg-maxraises" value="2" min="0" max="4"></label>
             <label class="only-4" data-tip="How many raises each street allows after the first bet. Fewer raises use less memory.">Max raises <input type="number" id="cfg-four-maxraises" value="1" min="0" max="4"></label>
             <label class="check"><input type="checkbox" id="cfg-addallin"> add all-in</label>
@@ -190,9 +201,14 @@
       </section>
 
       <section class="panel" id="panel-sizes">
-        <h2><span class="setup-step">04</span> Bet sizing <span class="dim">(% pot · “a” = all-in · “e” = geometric · “2.5x” = raise multiple)</span> <button type="button" class="info-dot" aria-label="Bet size syntax" data-tip="Per street. '33 75' = a third-pot and three-quarter-pot bet. 'a300' = all-in, but only where that is at most 300% of the pot. 'e' = geometric: the same share of the pot on every street that is left, so that the river bet is all-in. '2e' does it over two streets, this one and the next. 'e150' is 'e' with a limit of 150% of the pot. Two players have separate rows. With three or four, choose shared sizes or a separate menu per player.">?</button></h2>
-        <label class="only-3 check own-size-toggle" data-tip="Every player gets a Bet row and a Raise row, filled with the shared sizes to start from. Leave a box empty and that player has no bet, or no raise, on that street (add all-in still counts). Fewer sizes also make the solve smaller."><input type="checkbox" id="three-seat-sizes"> Separate sizes for each player</label>
-        <label class="only-4 check own-size-toggle" data-tip="Every player gets a Bet row and a Raise row, filled with the shared sizes to start from. Leave a box empty and that player has no bet, or no raise, on that street (add all-in still counts). Fewer sizes also make the solve smaller."><input type="checkbox" id="four-seat-sizes"> Separate sizes for each player</label>
+        <h2><span class="setup-step">04</span> Bet sizing <span class="dim">(% pot · “a” = all-in · “e” = geometric · “2.5x” = raise multiple)</span> <button type="button" class="info-dot" aria-label="Bet size syntax" data-tip="Per street. '33 75' = a third-pot and three-quarter-pot bet. 'a300' = all-in, but only where that is at most 300% of the pot. 'e' = geometric: the same share of the pot on every street that is left, so that the last bet is all-in. '2e' does that over two streets, 'e150' never bets more than 150% of the pot. With two players each player has its own rows; with three or four, all use one Bet row and one Raise row, or each seat has its own.">?</button></h2>
+        <div class="sizes-for only-3">
+          <span class="seg-cap" data-tip="All three: one Bet row and one Raise row for everyone. Each seat: every player has a Bet row and a Raise row of their own. They start as a copy of the shared ones.">SIZES FOR</span>
+          <span class="seg" id="seg-sizes" role="group" aria-label="Who the bet sizes are for">
+            <button type="button" data-v="all" class="active" aria-pressed="true" data-tip="All three players bet and raise the same sizes.">ALL THREE</button><button type="button" data-v="apart" aria-pressed="false" data-tip="Each player bets and raises sizes of their own. Fewer sizes for a player also make the solve smaller.">EACH SEAT</button>
+          </span>
+        </div>
+        <label class="only-4 check four-size-toggle"><input type="checkbox" id="four-seat-sizes"> Separate sizes for each player</label>
         <table class="sizes-table">
           <thead><tr><th></th><th>flop</th><th>turn</th><th>river</th></tr></thead>
           <tbody id="sizes-body"></tbody>
@@ -232,7 +248,7 @@
               <span id="run-state" class="ctl-state" tabindex="0"></span>
               <button id="btn-browse" class="btn ghost xs hidden" data-tip="Open this tree in Browse. You can look around while it solves.">BROWSE →</button>
             </div>
-            <div id="mem-info" class="mono dim" tabindex="0" data-tip="RAM is the solver's own data in this computer's normal memory. With two or three players the first solve doubles it where there is room, so that player models read right. The GPU memory figure is the most a solve could take on the GPU; the real fit is checked when the solve starts, and a spot that does not fit is solved on the CPU instead."></div>
+            <div id="mem-info" class="mono dim" tabindex="0" data-tip="RAM is the solver's own data in this computer's normal memory. The GPU memory figure is the most a solve could take on the GPU; the real fit is checked when the solve starts, and a spot that does not fit is solved on the CPU instead."></div>
           </div>
           <div class="solve-progress" id="panel-progress">
             <div class="bignum-row">
@@ -245,7 +261,7 @@
             <canvas id="convergence-chart" width="900" height="320" tabindex="0" data-tip="Exploitability over iterations on a log scale. The dashed line is your target — when the curve crosses it, the solve stops."></canvas>
           </div>
           <div class="solve-saves">
-            <h3>Saved solves <button type="button" class="info-dot" aria-label="Saving and loading" data-tip="Writes the full solution to ./saves/. Loading replaces the spot that is loaded now. The list holds 2-player and 3-player solves.">?</button></h3>
+            <h3>Saved solves <button type="button" class="info-dot" aria-label="Saving and loading" data-tip="Writes the full solution to ./saves/. Loading replaces the spot that is loaded now. The list holds the solves for two, three and four players, the newest first, with how much of the disk each takes.">?</button></h3>
             <div class="btn-row">
               <input type="text" id="save-name" placeholder="save name…">
               <button id="btn-save" class="btn">save</button>
@@ -253,6 +269,8 @@
             <div class="btn-row">
               <select id="load-select"><option value="">saved solves…</option></select>
               <button id="btn-load" class="btn">load</button>
+              <button id="btn-compare" class="btn hidden" data-tip="Keeps this save beside the solve that is open, so BROWSE shows at every decision what is different. The open solve stays as it is.">compare</button>
+              <button id="btn-delete" class="btn danger hidden" disabled data-tip="Deletes this save for good, after a question. The solve that is open stays open.">delete</button>
             </div>
           </div>
         </div>
@@ -270,7 +288,7 @@
     </section>
     <div id="history-wrap">
       <button id="hist-left" class="hist-nav hidden" aria-label="scroll history left">‹</button>
-      <div id="history-bar" tabindex="0" data-tip="Each box is one decision, and the name on it is the player who acts there. Click an action to go down that line, including ones not taken, or a turn or river card to change it. The keys ← and → go along the line, + and − change the last card in it. A padlock marks a locked decision. Scroll with the buttons at the ends, the wheel, or a drag."></div>
+      <div id="history-bar" tabindex="0" data-tip="Each box is one decision, and the name on it is the player who acts there. Click an action to go down that line, including ones not taken, or a turn or river card to change it. A padlock marks a locked decision. Scroll with the arrows, wheel, or drag."></div>
       <button id="hist-right" class="hist-nav hidden" aria-label="scroll history right">›</button>
     </div>
     <div class="browse-top">
@@ -280,7 +298,7 @@
           <button data-v="0" class="active" data-tip="Whose hands the grid shows. It switches to the player to act each time you move along the line above.">OOP</button><button data-v="1" data-tip="Whose hands the grid shows. It switches to the player to act each time you move along the line above.">IP</button>
         </div>
         <div class="seg" id="seg-mode">
-          <button data-v="strategy" class="active" data-tip="Cells split into action colors by frequency; brightness = how much of the hand reaches this node.">STRAT</button><button data-v="ev" data-tip="EV measures what a hand gains over giving up the pot. Folding is worth 0.00. With chip EV, winning the whole pot earns its value less any rake. Colors rank the hands shown from lowest to highest EV. Bar height shows how much of the hand reaches this node.">EV</button><button data-v="eq" data-tip="Equity at showdown vs the opponent's current range if all betting stopped. Compare with EV to see which hands over/under-realize their equity.">EQ</button><button data-v="exploit" data-tip="The best play for the player whose hands are showing, against the other player as that player plays now, locks included. It needs no solve. Lock how someone plays, then read here what beats it. The number is what each hand gains.">EXPLOIT</button><button data-v="why" data-tip="Why each hand bets: what the bet gains over a check, split into value, bluff, denial and draw. The colored part of a hand is how often it bets. Hover a hand for its gains and costs.">WHY</button>
+          <button data-v="strategy" class="active" data-tip="Cells split into action colors by frequency; brightness = how much of the hand reaches this node.">STRAT</button><button data-v="ev" data-tip="EV in chips, over giving up the pot: a fold = 0, winning the whole pot = the pot, less any rake. With tournament payouts it is the prize money of that, counted in chips. With a side game or the seven-deuce prize, that money is counted too. Colors are relative to the displayed hands (from the lowest here to the highest, as in the key under the grid), not win/lose. Bar height = how much of the hand reaches this node.">EV</button><button data-v="eq" data-tip="Equity at showdown vs the opponent's current range if all betting stopped. Compare with EV to see which hands over/under-realize their equity.">EQ</button><button data-v="exploit" data-tip="The best play for the player whose hands are showing, against the other player as that player plays now, locks included. It needs no solve. Lock how someone plays, then read here what beats it. The number is what each hand gains.">EXPLOIT</button><button data-v="why" data-tip="Why each hand bets: what the bet gains over a check, split into value, bluff, denial and draw. The colored part of a hand is how often it bets. Hover a hand for its gains and costs.">WHY</button><button data-v="change" class="hidden" data-tip="What changed since the kept solve. A hand shows the action that changed most, in its color: +23 means 23% of the time more often than before (52%, was 29%), −8 and a hollow bar mean less often. Hands without a number play about the same.">CHANGES</button>
         </div>
         <div class="view-menu-wrap">
           <button id="view-menu-btn" class="view-menu-btn" data-tip="Vertical = per-combo columns; horizontal = combined bar.">▦ display ▾</button>
@@ -339,7 +357,7 @@
             <button class="htab" data-v="summary">SUMMARY</button>
             <button class="htab" data-v="filters" data-tip="Click rows to include or exclude them in the matrix; suit buttons narrow by suit.">FILTERS</button>
             <button class="htab" data-v="blockers" data-tip="How holding each card shifts strategy vs the range average. Big positive numbers under a bet = best bluff cards (they block calls); under check/call = good bluff-catchers.">BLOCKERS</button>
-            <button class="htab" data-v="compare" data-tip="Compare combos, EV, equity and the share of each range in each equity bucket. Chip EV also shows EQR.">COMPARE</button>
+            <button class="htab" data-v="compare" data-tip="The ranges side by side: combos, EV, equity and EQR, and how much of each range sits in each equity bucket.">COMPARE</button>
             <button class="htab" data-v="why" data-tip="The reasons behind the bet, one line per kind of hand: what it gains over a check and what it costs.">WHY</button>
             <button class="htab" data-v="runouts" style="display:none" data-tip="The pinned hand on every turn and river that can still come: its most common line on each one.">RUNOUTS</button>
             <span id="hands-label" class="mono dim"></span>
@@ -382,7 +400,7 @@
         <button type="button" id="rep-side-hide" class="rep-side-hide" aria-label="Hide the report library" data-tip="Hide this panel to give the report the full width. A LIBRARY tab at the left edge brings it back.">◂</button>
         <details class="rep-create"><summary>New report</summary>
         <h2>New report</h2>
-        <div id="rep-spot" class="rep-spot" data-tip="A report solves the spot from SETUP on many flops and adds up strategy, EV and equity for each. Chip EV also shows EQR. Reports run in the background."></div>
+        <div id="rep-spot" class="rep-spot" data-tip="A report solves the spot you set up in SETUP (ranges, sizes, pot, rake) on many flops and adds up strategy, EV, equity and EQR for each. It runs in the background."></div>
         <label class="pfl-row" style="font-size:11px">Name <input type="text" id="rep-name" placeholder="BTN vs BB SRP…" style="flex:1"></label>
         <label class="pfl-row" style="font-size:11px" data-tip="How many flops to solve: 47 for a quick look, 95 standard, 184 fine-grained, 1755 is every flop that plays differently (long).">Flops <select id="rep-flops" style="flex:1">
           <option>47</option><option>95</option><option selected>184</option><option value="1755">1755 (all)</option>
@@ -413,25 +431,24 @@
       </section>
       <div id="rep-empty-state" class="panel rep-empty-state"><h1>Postflop reports</h1><p>Select a report from the library.</p></div>
       <section class="panel hidden" id="rep-viewer">
-        <div class="pfl-nodehead"><h1 id="rep-title"></h1></div>
-        <div id="rep-context"></div>
-        <div class="rep-settings-line">
-        <div id="rep-csv-tools" class="hidden">
-          <button type="button" id="rep-csv" class="btn ghost xs hidden">FLOPS AS CSV</button>
-          <details id="rep-csv-more">
-            <summary class="btn ghost xs" aria-label="More files for a spreadsheet" data-tip="Two more files for a spreadsheet: every single hand, or a table laid out like PioViewer's report.">▾</summary>
-            <div class="rep-csv-menu">
-              <button type="button" id="rep-csv-combos" class="btn ghost xs" aria-describedby="rep-combo-note" data-tip="Every exact hand of both players on each flop on show: how often it gets here, its EV and equity, and for the player to act how often it takes each action and what each is worth. A long file: about 700 to 1,000 lines per flop with wide ranges. Excel opens about a million lines, so filter the flops first when a report has more than a thousand.">COMBOS AS CSV</button>
-              <span id="rep-combo-note"></span>
-              <button type="button" id="rep-csv-pio" class="btn ghost xs" aria-describedby="rep-pio-note" data-tip="For a spreadsheet or script made for PioViewer's report.csv: the same column order, OOP and IP instead of seats, bets in chips. &quot;Global %&quot; is how often the hand gets to this point on that flop. The EQR of a player facing a bet leaves that bet out of the pot, so it is higher than on this page.">PIO-STYLE CSV</button>
-              <span id="rep-pio-note"></span>
-            </div>
-          </details>
+        <div class="pfl-nodehead"><h1 id="rep-title"></h1>
+          <div id="rep-csv-tools" class="hidden">
+            <button type="button" id="rep-csv" class="btn ghost xs hidden">FLOPS AS CSV</button>
+            <details id="rep-csv-more">
+              <summary class="btn ghost xs" aria-label="More files for a spreadsheet" data-tip="Two more files for a spreadsheet: every single hand, or a table laid out like PioViewer's report.">▾</summary>
+              <div class="rep-csv-menu">
+                <button type="button" id="rep-csv-combos" class="btn ghost xs" aria-describedby="rep-combo-note" data-tip="Every exact hand of both players on each flop on show: how often it gets here, its EV and equity, and for the player to act how often it takes each action and what each is worth. A long file: about 700 to 1,000 lines per flop with wide ranges. Excel opens about a million lines, so filter the flops first when a report has more than a thousand.">COMBOS AS CSV</button>
+                <span id="rep-combo-note"></span>
+                <button type="button" id="rep-csv-pio" class="btn ghost xs" aria-describedby="rep-pio-note" data-tip="For a spreadsheet or script made for PioViewer's report.csv: the same column order, OOP and IP instead of seats, bets in chips. &quot;Global %&quot; is how often the hand gets to this point on that flop. The EQR of a player facing a bet leaves that bet out of the pot, so it is higher than on this page.">PIO-STYLE CSV</button>
+                <span id="rep-pio-note"></span>
+              </div>
+            </details>
+          </div>
         </div>
+        <div id="rep-context"></div>
         <details class="rep-settings"><summary>Report settings</summary>
         <div id="rep-subtitle" class="mono dim" style="font-size:10px;margin-bottom:6px"></div>
         </details>
-        </div>
         <div id="rep-ribbon" class="hidden"></div>
         <div id="rep-short" class="hidden"></div>
         <div id="rep-display" class="seg rep-display" aria-label="Report view"></div>
@@ -458,7 +475,7 @@
     <h1 class="sr-only">Preflop Lab</h1>
     <div class="pfl-layout">
       <section class="panel pfl-side">
-        <h2>PREFLOP GAME <span class="pill">· 2 to 9 players</span> <button type="button" class="info-dot" aria-label="About the Preflop Lab" data-tip="Solves preflop play for 2 to 9 players. It doesn't play out the flop, turn and river. Instead the Leafnet model, a neural net trained on real flop solves, estimates what each hand is worth on a two-player flop. Bigger pots and all-in pots use a simpler estimate. Treat close decisions as approximate. When a line reaches the flop with two or three players, you can send it on to the postflop solver.">?</button></h2>
+        <h2>PREFLOP GAME <span class="pill">· 2 to 9 players</span> <button type="button" class="info-dot" aria-label="About the Preflop Lab" data-tip="Solves preflop play for 2 to 9 players. It doesn't play out the flop, turn and river. Instead the Leafnet model, neural nets trained on real flop solves, estimates what each hand is worth on a flop two or three players see. Flops with four or more players are valued as if everyone checked to showdown. Treat close decisions as approximate. When a line reaches the flop with two or three players, you can send it on to the postflop solver.">?</button></h2>
         <label class="pfl-row pfl-source" data-tip="Where the charts come from: a solve of the game you set up, ready-made charts, or a folder of your own ranges saved from PioSOLVER.">Ranges from
           <select id="pfl-source" style="flex:1"><option value="solve">GTOpen's solver (Leafnet model)</option><option value="canonical">Pre-solved GTO charts</option><option value="pio">PioSOLVER folder…</option></select></label>
         <div id="pfl-source-hint" class="dim">GTOpen works out the ranges for the game you set up below.</div>
@@ -532,9 +549,6 @@
           </select></label>
           <div id="pfl-side-game-box" class="pfl-side-game" hidden></div>
         </div>
-        <div class="pfl-row">
-          <label class="chk" data-tip="Beta. Values three-player pots more accurately, with all three hands dealt from one deck. The first game built with it takes a few extra minutes."><input id="pfl-eq3" type="checkbox"> exact 3-way equity</label>
-        </div>
         <div id="pfl-estimate" class="mono dim" style="font-size:11px;margin:6px 0 2px" tabindex="0"
           data-tip="How big the game on the form is, how much memory it needs, and whether it will solve on the GPU or the CPU. It updates as you change the form."></div>
         <div class="pfl-btncol">
@@ -567,10 +581,7 @@
         </div>
         <p id="pfl-step5" class="dim" style="font-size:11px;line-height:1.5;margin:2px 0 0">
           Click an action in the strip above the chart to follow the hand, or an earlier one to
-          try another line. <span class="with-keyboard">With the keyboard: F folds, C checks or calls, R raises
-          (1, 2 or 3 where there are several sizes), A goes all-in, ← and → go along the line.</span>
-          Use NODE LOCKING above the chart to change a decision, then RE-SOLVE.
-          A line that reaches the flop with two or three players can be sent postflop.
+          try another line. A line that reaches the flop with two or three players can be sent postflop.
         </p>
         <div class="pfl-step">6 · SEND IT POSTFLOP</div>
         <button id="pfl-export" class="btn primary" disabled>
@@ -579,7 +590,9 @@
         <div id="pfl-solve-saved">
         <div class="pfl-step" style="margin-top:14px" tabindex="0" data-tip="A saved game keeps its setup, the players at each seat and the solution.">SAVED GAMES</div>
         <div class="btn-row">
-          <select id="pfl-savedsel" style="flex:1" data-tip="Loads a saved game with its solution, its players, the node locks, the HERO choice and the trust level."><option value="">load a saved game…</option></select>
+          <select id="pfl-savedsel"><option value="">saved games…</option></select>
+          <button id="pfl-loadgame" class="btn ghost" disabled data-tip="Loads the game with its solution, its players, the HERO choice and how far HERO trusts the reads.">LOAD</button>
+          <button id="pfl-deletegame" class="btn ghost danger hidden" disabled data-tip="Deletes this save for good, after a question. The game that is open stays open.">DELETE</button>
           <button id="pfl-savegame" class="btn ghost" data-tip="Saves to the saves/preflop folder. A big game with many players can take hundreds of MB to a few GB of disk.">SAVE</button>
         </div>
         </div>
@@ -590,20 +603,23 @@
           <div id="pfl-ribbon" tabindex="0" role="region" aria-label="Preflop action history"></div>
           <button id="pfl-ribbon-right" class="hist-nav hidden" type="button" aria-label="Scroll action history right" aria-controls="pfl-ribbon">›</button>
         </div>
+        <div class="pfl-who">
+          <span id="pfl-nodetitle"></span>
+          <div id="pfl-seats"></div>
+        </div>
         <div class="pfl-nodehead">
           <div class="pfl-gridbar hidden" id="pfl-fillseg">
-            <div class="seg" id="pfl-rangeseg"></div>
-            <div class="seg hidden" id="pfl-valueseg" role="group" aria-label="What the grid shows">
-              <button type="button" data-v="strategy" class="active" aria-pressed="true" data-tip="How often each hand takes each action.">STRATEGY</button><button type="button" data-v="ev" aria-pressed="false" data-tip="What each hand makes here against folding: a fold is 0, green is better. The number is for the hand as it is played now. Hover a hand for what each action is worth with the best play after it.">EV</button>
+            <div class="seg" id="pfl-mode">
+              <button type="button" data-v="strategy" class="active" aria-pressed="true" data-tip="How each hand plays here: the colors are the actions, by how often it takes them.">STRAT</button><button type="button" data-v="ev" aria-pressed="false" data-tip="What each hand makes from here on, on average, in bb. A fold is 0: money already in the pot is gone. The others play as solved, and the hand plays on as well as it can.">EV</button>
             </div>
+            <div class="seg" id="pfl-rangeseg"></div>
             <span id="pfl-evnote" class="dim" role="status"></span>
           </div>
-          <span id="pfl-nodetitle"></span>
           <span id="pfl-publication" class="pfl-state hidden" role="status" tabindex="0">PREVIEW</span>
           <div id="pfl-stale" class="hidden"></div>
           <div id="pfl-node-evidence" class="hidden"></div>
           <div class="pfl-nodetools">
-            <button id="pfl-lock-open" type="button" class="view-menu-btn hidden" aria-controls="pfl-lock-panel" data-tip="Change how a player acts at this decision: type how often they take each action, lock it, then re-solve so the others adjust. Opens and closes the lock box."></button>
+            <button id="pfl-lock-open" type="button" class="view-menu-btn hidden" aria-controls="pfl-lock"></button>
             <div class="view-menu-wrap hidden" id="pfl-copy-range">
               <button type="button" class="view-menu-btn" aria-haspopup="true" aria-expanded="false" data-tip="Copies the hands at this decision as text, for Setup's range box or another program: every hand that gets here, those that take one action, or how often each hand takes it.">⧉ copy range ▾</button>
               <div class="view-menu copy-menu hidden"></div>
@@ -611,13 +627,15 @@
           </div>
         </div>
         <div id="pfl-locks" class="locks-bar hidden" role="group" aria-label="Preflop locks"></div>
-        <div id="pfl-empty" class="tab-empty hidden"><h2></h2><p></p></div>
-        <div class="pfl-chart">
-          <div class="pfl-grid-wrap"><div id="pfl-grid" class="matrix browse hidden"></div></div>
-          <aside id="pfl-lock-panel" class="lock-panel hidden" aria-label="Node locking"></aside>
+        <div id="pfl-empty" class="tab-empty hidden" role="status"><h2></h2><p></p><button type="button" class="btn hidden"></button></div>
+        <div class="pfl-board">
+          <div class="pfl-chart">
+            <div id="pfl-grid" class="matrix browse hidden"></div>
+            <div id="pfl-gridcap" class="dim" style="font-size:10px;line-height:1.5;margin-top:6px;max-width:720px"></div>
+            <div id="pfl-legend" class="legend"></div>
+          </div>
+          <div id="pfl-lock" class="hidden"></div>
         </div>
-        <div id="pfl-gridcap" class="dim" style="font-size:10px;line-height:1.5;margin-top:6px;max-width:720px"></div>
-        <div id="pfl-legend" class="legend"></div>
       </section>
     </div>
   </main>

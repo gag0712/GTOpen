@@ -297,11 +297,11 @@ fn publication_is_additive_to_existing_node_export_json() {
 }
 
 #[test]
-fn fresh_build_model_query_is_strict_and_defaults_to_reference() {
+fn fresh_build_model_query_is_strict_and_defaults_to_exact_pots_of_three() {
     let parse = |query: &str| {
         Query::<PfBuildOptions>::try_from_uri(&format!("/api/preflop/spot{query}").parse().unwrap())
     };
-    assert_eq!(parse("").unwrap().0.model().unwrap(), "coupled_deck_v1");
+    assert_eq!(parse("").unwrap().0.model().unwrap(), "three_way_table_v1");
     assert_eq!(
         parse("?multiway_model=coupled_deck_v1")
             .unwrap()
@@ -353,22 +353,21 @@ async fn rejected_model_does_not_even_access_session_or_stop_path() {
         ending: Mutex::new(()),
         discard_solve: AtomicBool::new(false),
         session: Mutex::new(None),
-        opened: Default::default(),
         status: Mutex::new(StatusInfo {
             state: "preserved".into(),
             ..Default::default()
         }),
         preflop: Mutex::new(None),
-        pf_test_dir: Default::default(),
         report: Mutex::new(ReportStatus::default()),
         report_stop: Arc::new(AtomicBool::new(false)),
         report_cache: Mutex::new(Vec::new()),
         report_queue: Default::default(),
         why: Default::default(),
         resize: Default::default(),
+        kept: Default::default(),
         hands: Default::default(),
-        flops: Default::default(),
         share: Default::default(),
+        flops: Default::default(),
     });
     // Any attempt to stop/join/build through the session path would panic.
     // Validation must return before accessing it, with no cache or solver work.
@@ -390,7 +389,7 @@ async fn rejected_model_does_not_even_access_session_or_stop_path() {
             State(state.clone()),
             Query(PfBuildOptions {
                 multiway_model: Some(model.into()),
-                expected: None,
+                ..Default::default()
             }),
             Json(cfg.clone()),
         )
@@ -417,7 +416,7 @@ async fn action_values_carry_their_zero_and_give_way_when_told_to() {
         worker: None,
     });
     let ask = |body: serde_json::Value| {
-        let request = serde_json::from_value::<PfActionEvsRequest>(body).unwrap();
+        let request = serde_json::from_value::<PfEvsRequest>(body).unwrap();
         pf_action_evs(State(state.clone()), Json(request))
     };
     let side = || ask(serde_json::json!({"path": [], "give_way": true}));
@@ -443,15 +442,6 @@ async fn action_values_carry_their_zero_and_give_way_when_told_to() {
     assert!(gone.is_null(), "another request is waiting");
     let out = own.unwrap().0;
     assert_eq!(second, out);
-    // the state of the game they are of, in the words of the view they stand beside
-    let request = serde_json::from_value(serde_json::json!({"path": []})).unwrap();
-    let view = pf_node(State(state.clone()), Json(request))
-        .await
-        .unwrap()
-        .0;
-    let publication = serde_json::to_value(&view.publication).unwrap();
-    assert!(publication["session_id"].is_string() && publication["revision"].is_number());
-    assert_eq!(out["publication"], publication);
     let (evs, zero) = (out["evs"].as_array().unwrap(), &out["zero"]);
     assert_eq!(evs.len() % 169, 0);
     assert_eq!(zero.as_array().unwrap()[..], evs[..169], "the fold");

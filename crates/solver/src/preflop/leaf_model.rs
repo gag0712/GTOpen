@@ -114,13 +114,28 @@ pub(crate) struct LeafFixAt {
     line: Vec<u32>,
 }
 
-/// Iterations between refreshes (env PREFLOP_LEAF_REFRESH, default 50).
-pub(super) fn refresh_interval() -> u32 {
+/// Rounds between two refreshes of the learned values. The oftener, the fewer
+/// rounds a solve needs: to 0.005 bb a six-handed game takes 700 at 5 and 1,500
+/// at 50, an eight-handed one 250 and 550. At 2 it takes no fewer. A refresh
+/// lasts about half a round of such a game on a card or a Mac's GPU and less on
+/// the processor. Checks (`check_plan`) fall on these rounds too: a check where
+/// the nets just ran does not need them again.
+pub const REFRESH_EVERY: u32 = 5;
+/// The same where a card or a Mac's GPU plays the rounds and the processor runs
+/// the nets, which takes as long as several rounds.
+pub const REFRESH_EVERY_APART: u32 = 25;
+
+/// Flops the processor gives the nets at once: enough for `layer.rs`, few enough
+/// that its cores share them evenly.
+pub(super) const AT_ONCE: usize = 12;
+
+/// `rounds`, unless PREFLOP_LEAF_REFRESH asks for something else (research).
+pub(super) fn refresh_interval(rounds: u32) -> u32 {
     std::env::var("PREFLOP_LEAF_REFRESH")
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|&v| v > 0)
-        .unwrap_or(50)
+        .unwrap_or(rounds)
 }
 
 /// Summary of one refresh, for logs and tests.
@@ -239,16 +254,6 @@ impl PreflopSolver {
             nodes.push(i as u32);
             seats.push([live[0] as u8, live[1] as u8]);
         }
-        // Regret-based pruning (CPU engine) leaves the average strategies
-        // inside a line nobody currently takes as they were when it died.
-        // The corrections there are then priced from stale ranges, and a
-        // best response finds a gain in that line that the solve never
-        // sees: a 3-handed 60 bb game stayed at 0.016 bb from iteration
-        // 1,000 on (the button's aces, limping), against 0.0016 unpruned.
-        // The GPU engine does not prune. PREFLOP_PRUNE=1 forces it here.
-        if std::env::var("PREFLOP_PRUNE").is_err() {
-            self.prune = false;
-        }
         let books = LeafBooks::from_env()?;
         books.check(net.total_rule.is_some())?;
         let fix = match LeafFix::from_env()? {
@@ -271,7 +276,7 @@ impl PreflopSolver {
             seats,
             corr: Vec::new(),
             refreshes: 0,
-            interval: refresh_interval(),
+            interval: refresh_interval(REFRESH_EVERY),
             weight: refresh_weight(),
             latest: Vec::new(),
             fresh_at: None,
@@ -533,6 +538,19 @@ impl PreflopSolver {
             .is_some_and(|st| iteration > 0 && iteration.is_multiple_of(st.interval))
     }
 
+    /// Refresh the values of both nets every `rounds` rounds from here on: a
+    /// solve says so when it starts, by who runs the nets (`REFRESH_EVERY`,
+    /// `REFRESH_EVERY_APART`).
+    pub fn leaf_refresh_every(&mut self, rounds: u32) {
+        let rounds = refresh_interval(rounds);
+        if let Some(st) = self.leaf.as_mut() {
+            st.interval = rounds;
+        }
+        if let Some(st) = self.leaf3.as_mut() {
+            st.interval = rounds;
+        }
+    }
+
     /// Iterations between refreshes and the weight of the newest net output
     /// at each (None: 2/(k+1) at refresh k). Research: the defaults are
     /// PREFLOP_LEAF_REFRESH and PREFLOP_LEAF_BLEND.
@@ -646,21 +664,23 @@ impl PreflopSolver {
     /// nothing without a learned model.
     pub fn leaf_measure_begin(&mut self) {
         self.leaf_bring_latest();
-        if let Some(st) = self.leaf.as_mut() {
-            if st.aside.is_none() && !st.latest.is_empty() && st.latest != st.corr {
-                st.aside = Some(std::mem::replace(&mut st.corr, st.latest.clone()));
-                st.version += 1;
-            }
+        if let Some(st) = self.leaf.as_mut()
+            && st.aside.is_none()
+            && !st.latest.is_empty()
+            && st.latest != st.corr
+        {
+            st.aside = Some(std::mem::replace(&mut st.corr, st.latest.clone()));
+            st.version += 1;
         }
     }
 
     /// After the measurement: back to the corrections the solve iterates on.
     pub fn leaf_measure_end(&mut self) {
-        if let Some(st) = self.leaf.as_mut() {
-            if let Some(blend) = st.aside.take() {
-                st.corr = blend;
-                st.version += 1;
-            }
+        if let Some(st) = self.leaf.as_mut()
+            && let Some(blend) = st.aside.take()
+        {
+            st.corr = blend;
+            st.version += 1;
         }
     }
 
@@ -670,17 +690,16 @@ impl PreflopSolver {
     /// have changed the strategies).
     pub fn leaf_settle(&mut self, force: bool) {
         self.leaf_measure_end();
-        if force {
-            if let Some(st) = self.leaf.as_mut() {
-                st.fresh_at = None;
-            }
+        if force && let Some(st) = self.leaf.as_mut() {
+            st.fresh_at = None;
         }
         self.leaf_bring_latest();
-        if let Some(st) = self.leaf.as_mut() {
-            if !st.latest.is_empty() && st.corr != st.latest {
-                st.corr = st.latest.clone();
-                st.version += 1;
-            }
+        if let Some(st) = self.leaf.as_mut()
+            && !st.latest.is_empty()
+            && st.corr != st.latest
+        {
+            st.corr = st.latest.clone();
+            st.version += 1;
         }
         self.leaf3_settle(force);
     }
@@ -728,20 +747,20 @@ impl PreflopSolver {
 
     /// True when the standard on-device Leafnet refresh path covers this game's
     /// settings (no research pin/blocking rules and no external correction file).
-    #[cfg(feature = "card")]
+    #[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
     pub(crate) fn leaf_can_run_on_gpu(&self) -> bool {
         self.leaf.as_ref().is_some_and(|st| {
             !st.nodes.is_empty() && st.books == LeafBooks::default() && st.fix.is_none()
         })
     }
 
-    #[cfg(feature = "card")]
+    #[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
     pub(crate) fn leaf_net_arc(&self) -> Option<&Arc<LeafNet>> {
         self.leaf.as_ref().map(|st| &st.net)
     }
 
     /// The payout net of this game and its flops (leaf_icm.rs).
-    #[cfg(feature = "card")]
+    #[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
     pub(crate) fn leaf_payout_net(&self) -> Option<&LeafPayouts> {
         self.leaf.as_ref()?.payout.as_ref()
     }
@@ -791,9 +810,46 @@ impl PreflopSolver {
         }
     }
 
+    /// The net's output for the average strategies of `iteration`, which a
+    /// Mac's GPU ran it on (metal/preflop/nets.rs), as `leaf_bring_latest`
+    /// leaves it.
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    pub(crate) fn leaf_take_latest(&mut self, latest: Vec<f32>, iteration: u32) {
+        if let Some(st) = self.leaf.as_mut() {
+            st.latest = latest;
+            st.fresh_at = Some(iteration);
+        }
+    }
+
+    /// A scheduled refresh with that output, as `refresh_leaf_values` makes one
+    /// with its own. `reached`: the terminals that both players reach, for a
+    /// blend leaves the others as they are.
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    pub(crate) fn leaf_take_refresh(&mut self, latest: Vec<f32>, iteration: u32, reached: &[bool]) {
+        self.leaf_measure_end();
+        self.leaf_take_latest(latest, iteration);
+        let Some(st) = self.leaf.as_mut() else {
+            return;
+        };
+        let w = st.weight.unwrap_or(2.0 / (st.refreshes as f32 + 2.0));
+        if st.corr.is_empty() || w >= 1.0 {
+            st.corr = st.latest.clone();
+        } else {
+            const EACH: usize = 2 * NUM_CLASSES;
+            let blocks = st.corr.chunks_mut(EACH).zip(st.latest.chunks(EACH));
+            for ((block, new), _) in blocks.zip(reached).filter(|(_, reached)| **reached) {
+                for (c, n) in block.iter_mut().zip(new) {
+                    *c = (1.0 - w) * *c + w * n;
+                }
+            }
+        }
+        st.refreshes += 1;
+        st.version += 1;
+    }
+
     /// Static per-leaf metadata for GPU feature construction:
     /// `(meta_10_per_leaf, room_per_leaf, rake_scale_per_leaf)`.
-    #[cfg(feature = "card")]
+    #[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
     pub(crate) fn leaf_static_metadata(&self) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>)> {
         let st = self.leaf.as_ref()?;
         let n = st.nodes.len();
@@ -932,8 +988,9 @@ impl PreflopSolver {
         };
         // reaches of both seats at every learned terminal, under the average strategies
         let mut at: Vec<Option<[Vec<f32>; 2]>> = vec![None; st.nodes.len()];
-        let mut reaches: Vec<Vec<f32>> = self.root_reaches();
-        self.leaf_walk(0, &mut reaches, st, &mut at);
+        self.average_reaches(&st.nodes, |k, reaches| {
+            at[k] = Some(st.seats[k].map(|q| reaches[q as usize].clone()));
+        });
         seconds.walk = lap();
         // inputs of every reached terminal
         struct Leaf {
@@ -1020,10 +1077,8 @@ impl PreflopSolver {
             })
             .collect();
         seconds.inputs = lap();
-        // the net, in batches (each weight row is read once per batch)
-        const BATCH: usize = 32;
         let corrs: Vec<Vec<f32>> = leaves
-            .par_chunks(BATCH)
+            .par_chunks(AT_ONCE)
             .flat_map_iter(|chunk| {
                 let xs: Vec<f32> = chunk.iter().flat_map(|l| l.x.iter().cloned()).collect();
                 let out = st.net.residual_batch(&xs);
@@ -1121,7 +1176,7 @@ impl PreflopSolver {
         seats.map(|q| {
             let seat = q as usize;
             let mut v = [0f32; NUM_CLASSES];
-            self.plain_terminal_value(node, seat, norm, &mut v);
+            self.plain_terminal_value(node, seat, norm, 1.0, &mut v);
             let inv = nd.invested[seat];
             v.iter()
                 .map(|&x| ((x as f64 + inv) / nd.pot) as f32)
@@ -1159,7 +1214,7 @@ impl PreflopSolver {
             // the blocker pricing in chips: chance x (pot x conditioned share - invested).
             // With tournament payouts too: they turn the share into prize money afterwards.
             let mut v = [0f32; NUM_CLASSES];
-            self.chip_terminal_value(node, seat, norm, &mut v);
+            self.chip_terminal_value(node, seat, norm, 1.0, &mut v);
             // every other seat's reach has a mass of 1, so the chance is the opponent's conditioned mass
             let mut chance = [0f64; NUM_CLASSES];
             super::removal::conditioned_mass(&norm[seats[1 - side] as usize], &mut chance);
@@ -1174,24 +1229,34 @@ impl PreflopSolver {
         Some(shift)
     }
 
-    fn leaf_walk(
+    /// Hands `found` the seats' reaches under the average strategies at each
+    /// of the terminals `wanted`, with its place in there. Those behind a
+    /// decision its player never gets to are left out.
+    ///
+    /// `wanted` is in the order of the nodes, and what is below a decision is
+    /// numbered child after child: only the lines that lead to one of `wanted`
+    /// are walked, a small part of a big game.
+    pub(super) fn average_reaches(
+        &self,
+        wanted: &[u32],
+        mut found: impl FnMut(usize, &[Vec<f32>]),
+    ) {
+        self.walk_to(0, wanted, 0, &mut self.root_reaches(), &mut found);
+    }
+
+    /// `wanted` lies at or below `node`; the first of it is number `first`.
+    fn walk_to(
         &self,
         node: usize,
+        wanted: &[u32],
+        first: usize,
         reaches: &mut [Vec<f32>],
-        st: &LeafState,
-        at: &mut [Option<[Vec<f32>; 2]>],
+        found: &mut dyn FnMut(usize, &[Vec<f32>]),
     ) {
         let nd = &self.nodes[node];
         if nd.kind != KIND_ACTION {
-            let k = st.slot[node];
-            if k != NO_SLOT {
-                let s = st.seats[k as usize];
-                at[k as usize] = Some([
-                    reaches[s[0] as usize].clone(),
-                    reaches[s[1] as usize].clone(),
-                ]);
-            }
-            return;
+            assert_eq!(wanted, [node as u32], "a terminal of this line");
+            return found(first, reaches);
         }
         let actor = nd.actor as usize;
         if reaches[actor].iter().all(|&v| v <= 0.0) {
@@ -1199,11 +1264,18 @@ impl PreflopSolver {
         }
         let sigma = self.average_strategy(node);
         let saved = reaches[actor].clone();
+        let mut done = 0;
         for a in 0..nd.actions.len() {
-            for h in 0..NUM_CLASSES {
-                reaches[actor][h] = saved[h] * sigma[a * NUM_CLASSES + h];
+            let next = (a + 1 < nd.actions.len()).then(|| self.child(node, a + 1) as u32);
+            let to = next.map_or(wanted.len(), |next| wanted.partition_point(|&w| w < next));
+            if to > done {
+                for h in 0..NUM_CLASSES {
+                    reaches[actor][h] = saved[h] * sigma[a * NUM_CLASSES + h];
+                }
+                let below = &wanted[done..to];
+                self.walk_to(self.child(node, a), below, first + done, reaches, found);
             }
-            self.leaf_walk(self.child(node, a), reaches, st, at);
+            done = to;
         }
         reaches[actor] = saved;
     }
@@ -1428,7 +1500,7 @@ impl PreflopSolver {
     /// solved for too few rounds to mean anything.
     pub fn share_situation(&self, path: &[usize]) -> Result<crate::share::Situation, String> {
         use crate::share::{class_weights, Situation, Table, MIN_ROUNDS};
-        if !self.is_plain_solve() {
+        if self.has_overrides() || self.hero.is_some() || self.locks_moved() {
             return Err("the game has a player model, a hero or a lock".into());
         }
         if !self.cfg.call_only_seats.is_empty() {
@@ -1485,7 +1557,7 @@ impl PreflopSolver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preflop::{equity::EquityTable, leafnet::constant_net, PreflopConfig};
+    use crate::preflop::{equity::EquityTable, leafnet::constant_net, reach::held, PreflopConfig};
 
     fn table() -> Arc<EquityTable> {
         static T: std::sync::OnceLock<Arc<EquityTable>> = std::sync::OnceLock::new();
@@ -1504,31 +1576,49 @@ mod tests {
         PreflopSolver::new(cfg, table()).unwrap()
     }
 
-    /// A lock shapes the ranges until the game was solved without it.
-    #[test]
-    fn a_lock_taken_off_is_shared_only_after_a_solve_without_it() {
-        use crate::share::MIN_ROUNDS;
-        let mut s = game("raw", 3);
-        (0..MIN_ROUNDS).for_each(|_| s.iterate());
-        // the button raises, the big blind calls
-        let mut path = Vec::new();
-        for kind in ["raise", "fold", "call"] {
-            let (node, _) = s.walk(&path).unwrap();
-            let actions = &s.nodes[node].actions;
-            path.push(actions.iter().position(|a| a.kind == kind).unwrap());
+    /// Every reach at every terminal, with a walk of the whole game.
+    fn reaches_everywhere(
+        s: &PreflopSolver,
+        node: usize,
+        reaches: Vec<Vec<f32>>,
+        out: &mut Vec<(u32, Vec<Vec<f32>>)>,
+    ) {
+        let nd = &s.nodes[node];
+        if nd.kind != KIND_ACTION {
+            return out.push((node as u32, reaches));
         }
-        assert!(s.share_situation(&path).is_ok());
-        s.lock_point(&[], None).unwrap();
-        assert!(s.share_situation(&path).is_err());
-        (0..MIN_ROUNDS).for_each(|_| s.iterate());
-        s.unlock_point(&[]).unwrap();
-        assert!(s.share_situation(&path).is_err(), "solved around the lock");
-        s.restart_after_locks();
-        while s.iteration < MIN_ROUNDS {
-            assert!(s.share_situation(&path).is_err());
+        let sigma = s.average_strategy(node);
+        for (a, sigma) in sigma.as_chunks::<NUM_CLASSES>().0.iter().enumerate() {
+            let mut below = reaches.clone();
+            let actor = below[nd.actor as usize].iter_mut();
+            actor.zip(sigma).for_each(|(r, s)| *r *= s);
+            reaches_everywhere(s, s.child(node, a), below, out);
+        }
+    }
+
+    #[test]
+    fn the_lines_to_some_terminals_give_the_reaches_of_the_whole_walk() {
+        let mut s = game("balanced", 4);
+        for _ in 0..30 {
             s.iterate();
         }
-        assert!(s.share_situation(&path).is_ok());
+        let mut all = Vec::new();
+        reaches_everywhere(&s, 0, s.root_reaches(), &mut all);
+        assert!(all.len() > 100, "{}", all.len());
+        for (first, step) in [(0, 1), (2, 3), (5, 17), (all.len() - 1, 1), (all.len(), 1)] {
+            let wanted: Vec<_> = all[first..].iter().step_by(step).collect();
+            let nodes: Vec<u32> = wanted.iter().map(|w| w.0).collect();
+            let mut found = vec![None; nodes.len()];
+            s.average_reaches(&nodes, |k, r| {
+                assert!(found[k].replace(r.to_vec()).is_none(), "{k} twice");
+            });
+            for (found, (node, want)) in found.into_iter().zip(wanted) {
+                match found {
+                    Some(found) => assert_eq!(&found, want, "terminal {node}"),
+                    None => assert!(want.iter().any(|r| r.iter().all(|&x| x == 0.0))),
+                }
+            }
+        }
     }
 
     /// `game` with blockers (card removal) on.
@@ -1623,7 +1713,9 @@ mod tests {
         assert!(s.refresh_leaf_values().unwrap().priced > 0);
         let mut st = s.leaf.take().unwrap();
         let mut at: Vec<Option<[Vec<f32>; 2]>> = vec![None; st.nodes.len()];
-        s.leaf_walk(0, &mut s.root_reaches(), &st, &mut at);
+        s.average_reaches(&st.nodes, |k, reaches| {
+            at[k] = Some(st.seats[k].map(|q| reaches[q as usize].clone()));
+        });
         let (mut blocked, mut moved, mut leaves) = (0f64, 0f64, 0);
         for (k, pair) in at.into_iter().enumerate() {
             let Some(pair) = pair else { continue };
@@ -1734,7 +1826,6 @@ mod tests {
     /// limps aces into values the solve never sees.
     #[test]
     fn a_dead_line_leaves_no_phantom_gap() {
-        assert!(game("balanced", 3).prune, "other models keep pruning");
         let cfg: PreflopConfig = serde_json::from_value(serde_json::json!({
             "positions": ["BTN", "SB", "BB"], "stack": 60.0, "posts": [0.0, 0.5, 1.0], "limp": true, "open_raises": [2.5],
             "raise_mults": [3.0], "max_raises": 4, "add_allin": false, "rake_pct": 5.0, "rake_cap": 3.0,
@@ -1756,12 +1847,27 @@ mod tests {
             gaps[0] < 0.004 && gaps.iter().sum::<f64>() < 0.01,
             "{gaps:?}"
         );
+
+        // and a deep game without learned values, whose lines die too: 0.0046 bb with
+        // pruning, however long it goes on
+        let deep: PreflopConfig = serde_json::from_value(serde_json::json!({
+            "positions": ["BTN", "SB", "BB"], "stack": 200.0, "posts": [0.0, 0.5, 1.0], "limp": false, "open_raises": [2.5],
+            "raise_mults": [3.0], "max_raises": 5, "add_allin": true, "rake_pct": 0.05, "rake_cap": 3.0,
+            "realization": "balanced", "card_removal": true,
+        }))
+        .unwrap();
+        let mut s = PreflopSolver::new(deep, s.eq.clone()).unwrap();
+        s.set_multiway_equity_model("three_way_table_v1").unwrap();
+        for _ in 0..600 {
+            s.iterate();
+        }
+        let gap: f64 = s.gaps_and_evs().0.iter().sum();
+        assert!(gap < 0.002, "{gap}");
     }
 
     #[test]
     fn a_zero_net_prices_exactly_balanced() {
         let mut bal = game("balanced", 3);
-        bal.prune = false; // as the learned model solves (see install_leaf_net)
         let mut leaf = game("leafnet", 3);
         leaf.install_leaf_net(Arc::new(constant_net(&vec![0.0; 2 * NUM_CLASSES])))
             .unwrap();
@@ -1875,6 +1981,30 @@ mod tests {
                 .iter()
                 .all(|&c| c > 0.0 && (c as f64) <= 1.0 + room + 1e-6));
         }
+    }
+
+    #[test]
+    fn both_nets_run_every_few_rounds_and_at_every_check() {
+        let mut cfg = game("leafnet", 3).cfg.clone();
+        cfg.leaf_net_3p = Some("v1".into());
+        let mut s = PreflopSolver::new(cfg, table()).unwrap();
+        let grid = crate::check_plan::PREFLOP_EVERY;
+        for every in [REFRESH_EVERY, REFRESH_EVERY_APART] {
+            assert!(grid.is_multiple_of(every));
+            s.leaf_refresh_every(every);
+            for round in 0..=2 * grid {
+                let due = round > 0 && round.is_multiple_of(every);
+                assert_eq!(s.leaf_refresh_due(round), due, "round {round}");
+                assert_eq!(s.leaf3_refresh_due(round), due, "round {round}");
+            }
+        }
+        // a solve that says nothing has the short way
+        let mut s = PreflopSolver::new(s.cfg.clone(), table()).unwrap();
+        for _ in 0..2 * REFRESH_EVERY {
+            s.iterate();
+        }
+        assert_eq!(s.leaf_refreshes(), 2);
+        assert_eq!(s.leaf3.as_ref().unwrap().refreshes, 2);
     }
 
     #[test]
@@ -2025,8 +2155,7 @@ mod tests {
         let settled = s.leaf.as_ref().unwrap().corr.clone();
         assert!(!s.leaf_values_stale());
         // one seat's sweep of the next pass, as STOP leaves it
-        let mut reaches = s.root_reaches();
-        s.traverse(0, 0, &mut reaches, 0, 0);
+        s.traverse(0, 0, &mut held(&s.root_reaches()), 0, 0);
         assert_eq!(s.iteration, 20);
         assert!(
             !s.leaf_values_stale(),

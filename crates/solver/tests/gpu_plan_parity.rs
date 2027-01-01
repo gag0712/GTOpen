@@ -116,9 +116,18 @@ fn plan_digest(p: &GpuPlan) -> u64 {
         node_data_off,
         arena_elements,
         node_children_start,
-        node_twin,
-        node_tlose,
-        node_ttie,
+    );
+    // Prizes are integrated in a way of our own (icm.rs), so what a pot pays in
+    // them differs from the reference in its last bits. Only their number counts
+    // here; `gpu_icm_matches_cpu` in gpu.rs checks the values.
+    for pays in [&p.node_twin, &p.node_tlose, &p.node_ttie] {
+        if p.payoff_stride == 0 {
+            pays.record(&mut d);
+        } else {
+            pays.len().record(&mut d);
+        }
+    }
+    fields!(
         payoff_stride,
         node_cdiv,
         node_river_slot,
@@ -314,14 +323,14 @@ fn plans_match_a3978fd60() {
             3,
             [
                 [
-                    0x1bf1_ceee_e1d0_324c,
+                    0xd9e9_ecfc_a5e0_69bb,
                     0xeed6_a406_a26c_b9f3,
-                    0xe8ab_62f6_9f19_105c,
+                    0x1395_1f42_b138_0599,
                 ],
                 [
-                    0x1047_8510_f32c_951c,
+                    0x5c5b_ae91_7213_ec47,
                     0x45a2_95ab_7a35_4043,
-                    0x8346_03db_e3b4_c9ea,
+                    0xe4aa_3506_1d50_fb87,
                 ],
             ],
         ),
@@ -557,6 +566,8 @@ fn greedy_budget_boundaries() {
         num_roots: 5,
         nh: [3, 7],
         small: false,
+        root_elements: [0; 2],
+        card_elements: vec![[0; 2]; 52],
     };
     for (c, owners, widths) in [
         (0, [7, 1], vec![0, 2, 8]),

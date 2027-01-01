@@ -406,7 +406,15 @@ fn every_view_counts_from_the_same_loss() {
         for got in [shown(&v.players[p].hands), best, line.players[p].ev as f64] {
             assert!((got - want[p]).abs() < 1e-4, "player {p}: {got}");
         }
-        assert!(line.players[p].eq.is_some() && line.players[p].eqr.is_none());
+        // what it earns is all that this pot is worth to it: 100%
+        let worth = v.worth.unwrap()[p];
+        assert_eq!((v.pot, line.players[p].eq), (10.0, Some([1.0, 0.0][p])));
+        assert_eq!(line.players[p].eqr.is_some(), p == 0);
+        assert!(
+            p == 1
+                || (worth - want[0]).abs() < 1e-4
+                    && (line.players[p].eqr.unwrap() - 1.0).abs() < 1e-5
+        );
     }
     assert!(s.realization_observations().is_err());
 

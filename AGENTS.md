@@ -17,7 +17,7 @@ to run, which choices are the owner's and what went wrong before.
 | Working on | Read |
 | --- | --- |
 | Preflop Lab: game settings, API, saves, scenarios, ready-made charts, running a study | [preflop-lab.md](docs/agents/preflop-lab.md) |
-| Postflop API for two and three players, locks, player models, position names | [postflop.md](docs/agents/postflop.md) |
+| Postflop API for two, three and four players, locks, player models, position names | [postflop.md](docs/agents/postflop.md) |
 | Browse, hand grids, hover tips, screen sizes, which tab opens | [browse-and-page.md](docs/agents/browse-and-page.md) |
 | WHY: the split, its words, the hidden solve | [why.md](docs/agents/why.md) |
 | Reports, turn and river reports, the report queue, batches that overlap | [reports.md](docs/agents/reports.md) |
@@ -27,8 +27,8 @@ to run, which choices are the owner's and what went wrong before.
 | Share solves, its relay and what may be sent | [share-solves.md](docs/agents/share-solves.md) |
 | Size comparisons, warm starts, the first pass, accuracy checks, re-solves | [solving.md](docs/agents/solving.md) |
 | Solving on a Mac's GPU: what it covers, its limits, its tests | [metal.md](docs/metal.md) |
-| Solving on an AMD card, a new kernel file, a new CUDA call | [solving.md](docs/agents/solving.md#amd-cards), for players [amd-cards.md](docs/amd-cards.md) |
-| The installed app, its folders, the installers, the weekly release | [releases.md](docs/agents/releases.md) |
+| Solving on an AMD card | [solving.md](docs/agents/solving.md#amd-cards), for players [amd-cards.md](docs/amd-cards.md) |
+| The Mac app and the Windows setup: a new shipped file, where files are read and written, a release | [packages.md](docs/packages.md) |
 | The skill players give their AI agent (`skills/gtopen`) | [skill.md](docs/agents/skill.md) |
 | The website gtopen.org | [website.md](docs/agents/website.md) |
 | Older notes on the owner's computers and research drives | [machines-and-storage.md](docs/agents/machines-and-storage.md) |
@@ -40,14 +40,8 @@ How the engine works is in `docs/technical_reference.md`, the data pool in
 
 ## Rules that hold everywhere
 
-- GitHub checks that a pull request builds, lints and is formatted, and runs
-  the page tests (`node --test tools/test_*.mjs`). It runs the Rust tests only
-  before a weekly release, so run the ones the part's page names, and say which
-  you ran. The one exception: code that only ARM processors run (Macs) is tested
-  on every pull request by the job "ARM code (Macs)" in `check.yml`. Name the
-  tests of any new such code there.
-- A file that ships with the app is opened through `solver::files::shipped`:
-  the installed app does not run in a checkout.
+- GitHub checks the build, lint and formatting, the page tests and selected ARM
+  equity tests. Run the tests the part's page names and say which you ran.
 - What the pages mark with a name or as the user's wish ("Pan, 2026-12-17",
   "the user's choice") is what the owner asked for. Do not undo it without
   asking.
@@ -91,6 +85,7 @@ GTOpen.cmd                                       # Windows launcher: builds, put
 cargo test --release -p solver                   # full suite; keep green
 cargo test --release --features gpu --test gpu --test preflop_gpu -- --test-threads=1   # GPU equivalence suites
 cargo test --release --features gpu -p solver --lib multiway -- --ignored --test-threads=1   # three-player GPU tests (ignored without a card)
+tools/check-windows.sh                           # on a Mac or Linux: does it still compile for Windows? (what it needs stands in it)
 ```
 
 - No card in this machine, or the owner's card should stay free: put
@@ -99,9 +94,15 @@ cargo test --release --features gpu -p solver --lib multiway -- --ignored --test
   the machine (`tools/cloud-gpu/README.md`). A speed given for a particular
   card, and anything about Windows, is still measured on that computer.
 
-- Every build is for the processor of the machine that builds
-  (`.cargo/config.toml`: `-C target-cpu=native`), except the installers
-  ([releases.md](docs/agents/releases.md)). Results
+- Code that only Windows uses (`cfg(windows)`) is compiled by no build on a Mac
+  or Linux. After a change of it, of the Rust edition or of a dependency run
+  `tools/check-windows.sh`: 1.99.2 to 1.102.1 did not build on Windows, and
+  nobody saw it.
+
+- A build from a checkout is for the processor of the machine that builds
+  (`.cargo/config.toml`: `-C target-cpu=native`): it is compiled where it runs, and
+  may not start on an older processor. The Mac app and the Windows setup are built
+  for fixed ones ([packages.md](docs/packages.md)). Results
   are the same to the last bit (the saved solve of a turn spot has the same
   SHA-256 with and without it, in the cloud and on the 5950X); the processor
   parts of a solve are faster (5950X: bench flop, 60 rounds on the CPU, 37.0 s

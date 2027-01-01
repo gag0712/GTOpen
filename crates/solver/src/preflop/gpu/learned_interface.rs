@@ -82,6 +82,10 @@ impl PreflopGpu {
         if self.interface.is_none() || self.warmed || self.eval_warmed {
             return Err("redundant-work filtering requires a fresh enabled interface".into());
         }
+        if s.cfg.folded_cards {
+            // (`RemovalGpu::d_fit_at` has a row for each terminal of the whole list)
+            return Err("redundant-work filtering has no folded cards".into());
+        }
         let plan = Plan::build(s);
         let remaining: Vec<u32> = s
             .nodes

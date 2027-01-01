@@ -4,10 +4,8 @@
 // Hands come from three places: the user's own checked hands (MY HANDS), dealt
 // again at a decision (nothing is solved, the check kept it all); the postflop
 // solve that is open, which plays the other seat, or the two others with three
-// players (/api/practice/deal and /act, /api/mw/practice/ for three),
-// or a new flop for every hand, which the server solves while the hand before is
-// played (/api/practice/flops, practice_flops.js: two players only); the game in
-// the Preflop Lab, one decision a hand (/api/practice/preflop).
+// players (/api/practice/deal and /act);
+// the game in the Preflop Lab, one decision a hand (/api/practice/preflop).
 // What is dealt, how an answer is graded and what a round came to is in
 // practice_deck.js; the table is hand_table.js and the answer hand_panel.js, the
 // same as an opened hand of My Hands.
@@ -17,28 +15,28 @@
 
 import { api, spotPlayers } from './api.js';
 import { rowsOf, readFold, dayText, gameGap, roughTag } from './my_hands.js';
-import { spotOf } from './hand_three.js';
 import { leaksOf, contexts } from './hand_leaks.js';
 import { replayFrames, stepWords, uncalled } from './hand_replay.js';
 import { timeline, num } from './hand_words.js';
 import { counted, bbText } from './hand_check.js';
 import { tableHtml, cardsHtml as cards } from './hand_table.js';
 import { initReads } from './reads.js';
-import { recordCost } from './reads_deck.js';
 import { handPanel, youHtml, barHtml, solveWords, lossClass } from './hand_panel.js';
 import { sameSpot } from './street_report.js';
 import { PHONE } from './live_page.js';
 import { pressed } from './line_keys.js';
 import { FLOPS_LEVEL, namedLines, lineSpot, atTable, leftWords, sameFlopWords, flopWords } from './practice_flops.js';
+import { sideGameName } from './preflop_side_game.js';
+import { sideLabel } from './postflop_side_game.js';
 import {
   ROUND, leadTo, answered, graded, gradeOf, worstOf, buttonsOf, question, storyOf, plainOdds, streetKey,
-  solveNames, solveHand, solveTurn, versus, preflopHand, endingOf, leakRound, mixRound, roundSum, roundRecord, spotWords, didThen, stepOf, roughSolve, drillTitle,
+  solveNames, solveHand, solveTurn, preflopHand, endingOf, leakRound, mixRound, roundSum, roundRecord, spotWords, didThen, stepOf, versus, drillTitle, roughSolve,
 } from './practice_deck.js';
 
 /** The server level that deals hands from the solves and keeps the rounds. */
 export const PRACTICE_LEVEL = 33;
 /** The server level that deals from a solve with three players. */
-export const THREE_LEVEL = 71;
+export const THREE_LEVEL = 49;
 const NEEDS_NEW = 'This needs the newer GTOpen program: close GTOpen, start it again, then refresh this page.';
 /** Leaks listed before "show all", and rounds in LATELY. */
 const LEAKS_FIRST = 4, LATELY = 10;
@@ -57,7 +55,7 @@ const many = n => n.toLocaleString('en-US');
 /** "21 Dec", with the year when it is another one. */
 const dayOf = date => dayText(date).replace(` ${new Date().getFullYear()}`, '');
 /** Two replies about the game in the Preflop Lab are of the same solve of it. */
-const sameGame = (a, b) => ['session_id', 'revision', 'published_iteration'].every(k => a?.[k] === b?.[k]);
+const sameGame = (a, b) => ['game', 'published_iteration'].every(k => a?.[k] === b?.[k]);
 const two = text => String(text || '').match(/../g) || [];
 const sentence = e => (e?.status === 0 ? 'GTOpen is not answering. Is it still running?'
   : e?.status === 404 || e?.status === 405 ? NEEDS_NEW : String(e?.message || e || 'Something went wrong.').replace(/^\d{3} — /, ''));
@@ -134,13 +132,13 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
     if (S.level < PRACTICE_LEVEL) return { why: NEEDS_NEW };
     if (spotPlayers() === 4) return { why: 'The solve that is open has four players. Practice plays solves with two or three players.' };
     const three = spotPlayers() === 3;
-    if (three && S.level < THREE_LEVEL) return { why: `The solve that is open has three players. ${NEEDS_NEW}` };
+    if (three && S.level < THREE_LEVEL) return { why: NEEDS_NEW };
     try {
       const st = await api.status();
       const spot = st.spot_request;
       if (!st.tree || !spot) return none;
       const names = solveNames(three ? spot.seats : spot.positions, three ? 3 : 2);
-      const out = { names, board: two(spot.board), stack: spot.effective_stack, spot, off: st.exploit_pct };
+      const out = { names, board: two(spot.board), stacks: three ? spot.stacks : [spot.effective_stack], off: st.exploit_pct, spot };
       if (st.state === 'running' || st.refining) return { ...out, why: 'This spot is being solved. Practice can deal from it when it has stopped.', wait: true };
       if (!(st.iteration > 0)) return { ...out, why: 'This spot is not solved yet.', tab: 'setup', go: 'GO TO SETUP' };
       return out;
@@ -155,9 +153,8 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
       if (st.state === 'running') return { why: 'The Preflop Lab is solving. Practice can deal from it when it has stopped.', wait: true };
       const game = await api.pfSession(), cfg = game.config || {};
       const names = cfg.positions || [];
-      const text = `${names.length} seats, ${num(cfg.stack)} bb`;
+      const text = `${names.length} seats, ${num(cfg.stack)} bb${sideGameName(cfg) ? `, ${sideGameName(cfg)}` : ''}`;
       if (!(game.iteration > 0)) return { why: 'The game in the Preflop Lab is not solved yet.', tab: 'preflop', go: 'GO TO THE PREFLOP LAB' };
-      // (a line on which two players see a flop can be practiced after it, too)
       const flops = S.level < FLOPS_LEVEL ? {} : await api.practiceLines().catch(() => ({}));
       return { names, text, gap: gameGap(game), lines: namedLines(flops), published: flops.publication };
     } catch (e) {
@@ -207,41 +204,29 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
     begin({ kind: leak ? 'leak' : 'mix', title: leak ? leak.where : 'All your leaks', sub: leak ? 'One of your leaks' : 'Hands you played', items, again: () => startLeak(leak), more: 'MORE HANDS' });
   }
 
-  // a pick of a seat for each kind of solve: the one for two players stays as it was
+  // a pick of a seat for each kind of solve
   const seatKey = names => (names.length === 3 ? 'seat3' : 'seat');
-  const MOVED = 'Another spot was opened since this round began. End it and start a new one.';
-  /** What the user is dealt to decide: the hand so far, at the whole table of its line, and the decision. */
-  const dealtTurn = (deal, steps, d) => {
-    const turn = solveTurn(deal, steps, d);
-    return { lead: atTable(turn.lead, deal.line), d: turn.d };
-  };
-  // `from`: the spot in the round's title, and the solve its first hand came from
-  async function dealSolve(form, from) {
-    const n = from.names.length;
-    // (the page asks the kind of solve the round is of: another kind may be open by now)
-    if (spotPlayers() !== n) throw new Error(MOVED);
-    const deal = await api.practiceDeal({ seat: form[seatKey(from.names)], street: Math.max(form.street, from.board.length - 3), close: form.close }, n);
-    if ((from.solve ??= deal.solve) !== deal.solve) throw new Error(MOVED);
-    deal.positions = from.names;
-    return { src: 'solve', deal, spot: from.spot, was: null, turns: [dealtTurn(deal, deal.history, deal.decision)], grade: '' };
+  async function dealSolve(form, { names, board, spot }) {
+    const deal = await api.practiceDeal({ seat: form[seatKey(names)], street: Math.max(form.street, board.length - 3), close: form.close });
+    Object.assign(deal, { positions: names, side_gains: spot.side_gains, seven_deuce: spot.seven_deuce });
+    return { src: 'solve', deal, spot, was: null, turns: [solveTurn(deal, deal.history, deal.decision)], grade: '' };
   }
-  function startSolve(from = { ...S.solve }) {
-    const form = { ...S.form }, { names, board } = from;
-    const at = form[seatKey(names)], seat = at == null ? null : names[at];
-    begin({
-      kind: 'solve', title: versus(names), board, who: seat || '', sub: seat ? `You play ${seat}` : names.length === 3 ? 'Any seat' : 'Either seat',
-      deal: () => dealSolve(form, from), again: () => startSolve(from), more: 'DEAL MORE',
-    });
-    dealMore();
+  // DEAL takes what is open now, which another window (a phone) may have
+  // changed since the picks were drawn.
+  async function nowOpen(key, read) {
+    const at = S[key] = await read();
+    if (!at.why) return at;
+    drawPick();
+    toast(at.why, true);
+    return null;
   }
-
   // DEAL under "After the flop": what is picked there.
   async function startFlop() {
     const at = afterFlop();
     if (!at.fresh) return startSolve();
     if (!at.line) return startFlops({ title: `${at.names[1]} vs ${at.names[0]}, new flops`, names: at.names, spot: { ...S.solve.spot, board: '' } });
     try {
-      const ex = await api.pfExport(at.line.path);
+      const ex = await api.pfExport(at.line.path, S.game.published?.game);
       // the path means something else in a game that was changed or replaced since
       if (!sameGame(ex.publication, S.game.published)) {
         readSolves();
@@ -276,7 +261,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
         R.wait = deal.wait || null;
         if (R.wait?.error) throw new Error(R.wait.error);
         if (!R.wait) {
-          deal.positions = from.names;
+          Object.assign(deal, {positions: from.names, side_gains: from.spot.side_gains, seven_deuce: from.spot.seven_deuce});
           deal.line = from.line;
           return {
             src: 'solve', fresh: true, deal, at: performance.now(), spot: { ...from.spot, board: deal.decision.board.slice(0, 3).join('') }, was: null,
@@ -302,8 +287,27 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
   }
   const drop = round => api.practiceFlopsEnd(round).catch(() => { /* it drops them by itself after a while */ });
 
+  async function startSolve(solve = null) {   // `solve`: the one the seats and the board of the round are of
+    const open = solve ? S.solve : await nowOpen('solve', readSolve);
+    if (!open) return;
+    const form = { ...S.form }, { names, board } = open;
+    const deal = async () => {
+      const item = await dealSolve(form, open);
+      if (solve && item.deal.solve !== solve) throw new Error('Another spot was opened since this round began. End it and start a new one.');
+      solve = item.deal.solve;
+      return item;
+    };
+    const at = form[seatKey(names)], seat = at == null ? null : names[at];
+    begin({
+      kind: 'solve', title: versus(names), board, who: seat || '', sub: seat ? `You play ${seat}` : names.length === 3 ? 'Any seat' : 'Either seat',
+      deal, again: () => startSolve(solve), more: 'DEAL MORE',
+    });
+    dealMore();
+  }
+
   // One decision of the open solve, over and over (Browse's DRILL HERE): the
   // player to act there is the user, and every hand goes on to its end.
+  // `solve`: the one Browse read it from (an older server does not say).
   async function drill(path, history, solve) {
     if (!S.level) await readLevel();
     const at = S.solve = await readSolve();
@@ -316,9 +320,9 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
         sub: `One decision from Browse${close ? ', close ones only' : ''}`,
         deal: async () => {
           // the line means something else in another solve
-          if (spotPlayers() !== names.length) throw new Error(MOVED);
-          const deal = await api.practiceDeal({ path, close, solve }, names.length);
-          deal.positions = names;
+          const deal = await api.practiceDeal({ path, close, ...(solve ? { solve } : {}) });
+          solve = deal.solve;
+          Object.assign(deal, { positions: names, side_gains: at.spot.side_gains, seven_deuce: at.spot.seven_deuce });
           return { src: 'solve', deal, spot: at.spot, was: null, turns: [solveTurn(deal, deal.history, deal.decision)], grade: '' };
         },
         again: start,
@@ -334,13 +338,22 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
     const deal = await api.practicePreflop({ seat: form.pseat && names.includes(form.pseat) ? names.indexOf(form.pseat) : null, spot: form.pspot, close: form.pclose });
     return { src: 'pre', deal, was: null, turns: [{ lead: preflopHand(deal), d: deal.decision }], grade: '' };
   }
-  function startGame() {
-    const form = { ...S.form }, { names, text } = S.game;
+  async function startGame() {
+    const open = await nowOpen('game', readGame);
+    if (!open) return;
+    const form = { ...S.form }, { names, text } = open;
+    let rules = '';   // of the game the round is dealt from
+    const deal = async () => {
+      const item = await dealGame(form, names), now = JSON.stringify(item.deal.config);
+      if (rules && now !== rules) throw new Error('Another game was opened in the Preflop Lab since this round began. End it and start a new one.');
+      rules = now;
+      return item;
+    };
     const spot = SPOTS.find(s => s[0] === form.pspot)[1];
     const who = names.includes(form.pseat) ? form.pseat : '';
     begin({
       kind: 'pre', title: form.pspot === 'any' ? 'Before the flop' : spot, who, sub: `${text}${who ? ` · you play ${who}` : ''}`,
-      deal: () => dealGame(form, names), again: startGame, more: 'DEAL MORE',
+      deal, again: startGame, more: 'DEAL MORE',
     });
     dealMore();
   }
@@ -407,6 +420,9 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
     const mine = () => S.R === R && t.g === g;
     let out;
     try { out = await api.practiceAct({ solve, path, hero, cards: held, chosen: i }); } catch (e) { out = { error: sentence(e) }; }
+    // TRY IT AGAIN came first: the hand waits for the new answer, but WHY of
+    // the first one is still asked for, the list at the end shows it
+    if (!mine() && (S.R !== R || t.first !== g)) return;
     if (mine()) {
       t.out = out;
       if (out.end) {
@@ -416,11 +432,10 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
         item.endAt = performance.now();
       }
       if (t.waiting && out.decision) { goOn(); } else draw();
-    } else if (S.R !== R || t.first !== g) return;   // TRY IT AGAIN: the first answer still gets its WHY, for the list at the end
-    // (Practice has WHY against one other player only)
-    if (t.d.actions.length > 1 && !g.off && held.length === 2) {
+    }
+    if (t.d.actions.length > 1 && !g.off && !g.unpriced) {
       g.whyWait = true; if (mine()) draw();
-      try { Object.assign(g, await api.practiceWhy({ solve, path, cards: held[hero], chosen: i })); } catch { /* the answer stands without it */ }
+      try { Object.assign(g, await api.practiceWhy({ solve, path, hero, cards: held, chosen: i })); } catch { /* the answer stands without it */ }
       g.whyWait = false;
       if (S.R === R) draw();
     }
@@ -441,7 +456,8 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
     if (!isOver(item, t)) {
       if (!t.out) { t.waiting = true; return draw(); }
       if (t.out.decision) {
-        item.turns.push(dealtTurn(item.deal, t.out.history, t.out.decision));
+        const turn = solveTurn(item.deal, t.out.history, t.out.decision);
+        item.turns.push({ ...turn, lead: atTable(turn.lead, item.deal.line) });
         S.odds = false;
         return draw(true);
       }
@@ -524,9 +540,6 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
       `<div class="go"><button type="button" class="btn sm" data-p="mix">MIX ALL MY LEAKS</button>${rest > 0 ? `<button type="button" class="pr-link" data-p="all">${S.allLeaks ? 'Show fewer' : `Show ${rest} more`}</button>` : ''}</div>`;
   }
 
-  // What "After the flop" deals: `line` (null for the open spot), the two
-  // `names` (three for an open spot of three players), `fresh` (a new flop every
-  // hand), `both` (the open spot can do both), or `why` nothing can be dealt.
   function afterFlop() {
     const x = S.solve, lines = S.game.lines || [];
     const line = lines.find(l => l.name === S.form.line) || (x.names ? null : lines[0]) || null;
@@ -542,7 +555,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
     const at = afterFlop(), x = S.solve, f = S.form, lines = S.game.lines || [];
     // the open spot of three players: no new flops and no WHY, and the box says so
     const three = !at.line && x.names?.length === 3;
-    const head = `<h3>After the flop</h3><p>Whole hands from the flop on. You play one seat, the solve plays the other${three ? ` two. With three players every hand is on the ${x.board.length > 3 ? 'board' : 'flop'} of the open solve, and the answers have no WHY` : ''}.</p>`;
+    const head = `<h3>After the flop</h3><p>Whole hands from the flop on. You play one seat, the solve plays the other${three ? ` two. With three players every hand is on the ${x.board.length > 3 ? 'board' : 'flop'} of the open solve,` : ''}.</p>`;
     if (!x.names && !lines.length) {
       const lab = S.level >= FLOPS_LEVEL && x.go ? ' Or solve a game in the Preflop Lab: then you can practice its lines here.' : '';
       return head + cannot({ ...x, why: x.why + lab });
@@ -555,7 +568,9 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
     const first = at.line || at.fresh ? 0 : x.board.length - 3;
     const streets = [[0, 'FLOP'], [1, 'TURN'], [2, 'RIVER']].slice(first);
     const flopTip = three ? tip('Why there is no new flop', ONE_BOARD_TIP) : S.level >= FLOPS_LEVEL ? tip('Where the flops come from', FLOP_TIP) : '';
-    const top = head + row('The line', line + tip('What the line is', LINE_TIP) + rough) + row(first ? 'The board' : 'The flop', flop + flopTip);
+    const deep = x.names && (x.stacks.every(s => s === x.stacks[0]) ? num(x.stacks[0]) : x.stacks.map(num).join(' / '));
+    const detail = !at.line && x.names ? row('Spot', `<span class="sp">${esc(versus(x.names))} ${deep} bb${sideLabel(x.spot) && ` · ${sideLabel(x.spot)}`}</span>`) : '';
+    const top = head + detail + row('The line', line + tip('What the line is', LINE_TIP) + rough) + row(first ? 'The board' : 'The flop', flop + flopTip);
     if (at.why) return top + cannot(at);
     // (three seats have a pick of their own: the one for two players stays as it was)
     const seats = three ? seg('seat3', [...at.names.map((n, p) => [p, n]), [null, 'ANY']], f.seat3) : seg('seat', [[1, at.names[1]], [0, at.names[0]], [null, 'EITHER']], f.seat);
@@ -576,7 +591,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
     const head = '<h3>Before the flop</h3><p>One decision a hand, from the game open in the Preflop Lab.</p>';
     if (x.why) return head + cannot(x);
     const pick = (name, options, on) => `<select data-p="pick" data-k="${name}">${options.map(([v, l]) => `<option value="${esc(v)}"${v === on ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
-    const rough = roughTag(x.gap, 'So its answers are rough. Press RE-SOLVE in the Preflop Lab and let it run, then practice against it.');
+    const rough = roughTag(x.gap, 'So the answers it gives are rough. Press RE-SOLVE in the Preflop Lab and let it run on before you practice against it.');
     return head + row('Game', `<span class="sp">${esc(x.text)}${rough}</span>`) +
       row('Your seat', pick('pseat', [['', 'Any seat'], ...x.names.map(n => [n, n])], f.pseat)) +
       row('The spot', pick('pspot', SPOTS, f.pspot)) +
@@ -589,11 +604,9 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
     const list = [...S.rounds].sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, LATELY);
     if (!list.length) return '';
     const each = (x, n) => (Number.isFinite(x) && n ? (x / n).toFixed(2) : '');
-    // players that were read cost bb/100, as the round itself says it
-    const cost = r => (Number.isFinite(r.lost) && r.hands ? `${esc(recordCost(r))}<em> bb/100</em>` : '');
     return `<h2>Lately</h2><table class="mh-list pr-list"><thead><tr><th>DATE</th><th>WHAT YOU PRACTICED</th><th class="r net">HANDS</th><th class="r net">AS THE SOLVE</th><th class="r net">LOST, BB PER HAND</th><th class="r net">WHEN YOU PLAYED THEM</th></tr></thead><tbody>` +
-      list.map(r => `<tr><td class="day">${esc(dayOf(localDay(r.at)))}</td><td class="w">${titleOf(r)}</td><td class="net c-n">${r.hands}${r.kind === 'reads' ? `<em> ${r.hands === 1 ? 'player' : 'players'}</em>` : ''}</td><td class="net c-r">${r.right}${r.kind === 'reads' ? `<em> right${r.fair ? `, ${+r.fair} as good` : ''}</em>` : ''}</td>` +
-        `<td class="net c-l${r.kind === 'reads' ? ' a-player' : ''}">${r.kind === 'reads' ? cost(r) : each(r.lost, r.hands)}</td><td class="net c-w dim">${each(r.was, r.hands)}</td></tr>`).join('') + '</tbody></table>';
+      list.map(r => `<tr><td class="day">${esc(dayOf(localDay(r.at)))}</td><td class="w">${titleOf(r)}</td><td class="net c-n">${r.hands}${r.kind !== 'reads' ? '' : r.hands === 1 ? ' player' : ' players'}</td><td class="net c-r">${r.right}${r.kind === 'reads' ? ` <em>right${r.fair ? `, ${+r.fair} as good` : ''}</em>` : ''}</td>` +
+        `<td class="net c-l">${each(r.lost, r.hands)}</td><td class="net c-w dim">${each(r.was, r.hands)}</td></tr>`).join('') + '</tbody></table>';
   }
   // the day on this machine's clock, as the hands' own dates are written
   function localDay(at) {
@@ -602,7 +615,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
   }
 
   function pickHtml() {
-    return `<h1>What do you want to practice?</h1><div class="sub">You see the table and act. The solve’s answer comes after you do.</div>` +
+    return `<h1>What do you want to practice?</h1><div class="sub">You see the table and act. The solve’s answer and WHY come after you do.</div>` +
       `<div class="pr-cols"><div class="pr-box">${leaksBox()}</div><div class="pr-box">${flopBox()}</div><div class="pr-box">${gameBox()}</div><div class="pr-box">${reads.boxHtml()}</div></div>${latelyHtml()}`;
   }
 
@@ -642,7 +655,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
       : `<div class="lh-row main">${quiet.map(b => actHtml(b)).join('')}</div><div class="lh-row sizes">${loud.map(b => actHtml(b, true)).join('')}</div>`;
     const top = Math.max(...f.put), cap = f.put[me] + f.stacks[me], call = Math.min(top, cap) - f.put[me];
     const pot = f.pot + f.put.reduce((a, b) => a + Math.min(b, cap), 0);
-    const odds = plainOdds(lead, d);
+    const odds = plainOdds(lead, d, item.row?.job?.spot ?? item.spot);
     return `<div class="pr-play"><div class="pr-table">${tableOf(lead, frames, { turn: me, turnBadge: 'YOUR MOVE' })}</div>` +
       `<div class="pr-ask"><div class="k">${STREET_LABEL[d.street]}</div><div class="q">${esc(question(lead))}</div>` +
       `<div class="dim n">pot ${num(pot)} bb${call > 0.005 ? ` · ${num(call)} bb to call` : ''}${d.unpriced ? ' · too big to price: judged by how often the solve does it' : ''}</div>${storyHtml(lead)}` +
@@ -662,7 +675,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
   function answerHtml(item, { g, hand }, { buttons, end = null }) {
     const frames = replayFrames(hand), f = frames.at(-1);
     const e = { ...timeline(hand).at(-1), d: g };
-    const p = panel.decision(hand, f, e, { what: esc(stepWords(hand, f)), fix: false, spot: spotOf(item.row?.job) ?? item.spot });
+    const p = panel.decision(hand, f, e, { what: esc(stepWords(hand, f)), fix: false, spot: item.row?.job?.spot ?? item.spot });
     const over = end?.hand ? replayFrames(end.hand) : null;
     const wait = g.whyWait ? '<div class="dim pr-wait">Working out WHY…</div>' : '';
     const ending = end ? `<div class="pr-then">${esc(end.text)}${end.cards.length ? ` ${cards(end.cards)}${end.rank ? `, ${esc(end.rank)}` : ''}${end.more ? `; ${esc(end.more.who)} had ${cards(end.more.cards)}${end.more.rank ? `, ${esc(end.more.rank)}` : ''}` : ''}.` : ''}</div>` : '';
@@ -678,7 +691,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
     if (!w) return '<p class="dim">Dealing…</p>';
     if (w.held) return '<p>Another solve is running.</p><p class="dim">This round’s first flop is solved when that one has stopped.</p>';
     const left = leftWords(w.left), done = left ? w.seconds / (w.seconds + w.left) : 0;
-    return `<p>Solving the ${R.items.length ? 'next' : 'first'} flop ${w.board ? cards(two(w.board)) : ''}</p><div class="pr-bar"><i style="width:${(100 * done).toFixed(0)}%"></i></div>` +
+    return `<p>Solving the ${R.items.length ? 'next' : 'first'} flop ${w.board ? cards(two(w.board)) : ''}</p><progress class="pr-bar" aria-label="Solving flop" ${done > 0 ? `value="${done}"` : ''}></progress>` +
       `<p class="dim">${left ? `${left[0].toUpperCase()}${left.slice(1)} left. ` : ''}From here on, the next flop is solved while you play.</p>`;
   }
   // (only that part: END stays where it is under the pointer)
@@ -721,7 +734,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
     }
     const flops = R.fresh ? flopWords(answersOf(R)) : '';
     const short = `You played <b>${sum.right} of ${sum.done}</b> as the solve${sum.lost >= 0.05 ? ` and gave up <b>${bb(sum.lost)}&nbsp;bb</b>` : ''}.` +
-      (sum.was != null ? ` When you played these hands for real you gave up <b>${bb(sum.was)}&nbsp;bb</b>.` : '') + (sum.off ? ` ${sum.off === 1 ? 'One play has' : `${sum.off} plays have`} no price, because the solve hardly ever makes ${sum.off === 1 ? 'it' : 'them'}.` : '') + (sum.bare ? ` ${sum.bare === 1 ? 'One answer has' : `${sum.bare} answers have`} no price, because the spot is too big to work it out on its first street: ${sum.bare === 1 ? 'it is' : 'they are'} judged by how often the solve makes the play.` : '') + (flops ? ` <span class="bad">${esc(flops)}</span>` : '') + (sum.pattern ? ` <span class="bad">${esc(sum.pattern)}</span>` : '');
+      (sum.was != null ? ` When you played these hands for real you gave up <b>${bb(sum.was)}&nbsp;bb</b>.` : '') + (sum.off ? ` ${sum.off === 1 ? 'One play has' : `${sum.off} plays have`} no price, because the solve hardly ever makes ${sum.off === 1 ? 'it' : 'them'}.` : '') + (sum.bare ? ` ${sum.bare === 1 ? 'One answer has' : `${sum.bare} answers have`} no price, because the spot is too big to work it out on its first street: ${sum.bare === 1 ? 'it is' : 'they are'} judged by how often the solve makes the play.` : '') + (flops ? ` ${esc(flops)}` : '') + (sum.pattern ? ` <span class="bad">${esc(sum.pattern)}</span>` : '');
     const tile = (label, n, unit) => `<div><small>${label}</small><b>${n}${unit ? `<em>${unit}</em>` : ''}</b></div>`;
     const tiles = tile('As the solve', sum.right, `of ${sum.done}`) + tile('Mistakes', sum.big, sum.small ? `and ${sum.small} small ${sum.small === 1 ? 'one' : 'ones'}` : '') + tile('Lost now', bb(sum.lost), 'bb') +
       (sum.was != null ? tile('Lost when you played them', bb(sum.was), 'bb') : tile('Lost per hand', (sum.lost / sum.done).toFixed(2), 'bb'));
@@ -731,7 +744,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
         const e = timeline(m.hand).at(-1);
         return `<tr class="mh-row" data-p="why" data-v="${i}"><td class="c-h">${cards(m.hand.cards)}</td><td class="seat c-s">${esc(m.hand.seats[m.hand.hero].pos)}</td><td class="w c-w">${esc(spotWords(m.hand))}.${m.hand.board.length ? ` <span class="nw">${cards(m.hand.board)}</span>` : ''}</td>` +
           `<td class="c-y">${youHtml(e)}</td><td class="c-v">${barHtml(m.g)}<span class="mh-bar-t">${esc(solveWords(m.g))}</span></td><td class="lost c-l"><span class="${m.g.off || m.g.unpriced ? 'dim' : lossClass(m.loss)}">${m.g.off || m.g.unpriced ? '—' : bbText(m.loss)}</span></td>` +
-          `<td class="c-b"><button type="button" class="btn sm" data-p="why" data-v="${i}">${m.item.deal?.cards.length === 3 ? 'ANSWER' : 'WHY'}</button></td></tr>`;
+          `<td class="c-b"><button type="button" class="btn sm" data-p="why" data-v="${i}">WHY</button></td></tr>`;
       }).join('') + '</tbody></table>';
     return headHtml(`${R.sub} · ${sum.done} ${sum.done === 1 ? 'hand' : 'hands'} done`, '') +
       `<div class="mh-short"><div class="k">IN SHORT</div><p>${short}</p></div><div class="mh-tiles">${tiles}</div>` +
@@ -755,16 +768,15 @@ export function initPractice({ el, toast, openInMyHands, openLine, openFlop, siz
   phone.addEventListener?.('change', () => { if (S.view !== 'pick') draw(); });
 
   async function open(item, t) {
-    if (item.fresh) {
-      document.body.classList.remove('lh-open');
-      return openFlop(item.deal.solve, item.spot, t.d.path, item.deal.hero, two(item.deal.cards[item.deal.hero]));
-    }
+    if (item.fresh) return openFlop(item.deal.solve, item.spot, t.d.path, item.deal.hero, two(item.deal.cards[item.deal.hero]));
     // a line means something else in another spot: the hand stays here then
-    const st = item.src === 'mine' ? null : await api.status().catch(() => null);
-    if (st && !sameSpot(item, st)) return toast('This hand was dealt from another spot than the one that is open now. Open its spot again to see it in Browse.', true);
+    if (item.src !== 'mine' && !await stillOpen(item)) return toast('This hand was dealt from another spot than the one that is open now. Open its spot again to see it in Browse.', true);
     document.body.classList.remove('lh-open');
     if (item.src === 'mine') openInMyHands(item.row.session, item.row.hand.id, item.k);
     else openLine(t.d.path, item.deal.hero, two(item.deal.cards[item.deal.hero]));
+  }
+  async function stillOpen(item) {
+    try { return sameSpot(item.spot, (await api.status()).spot_request); } catch { return false; }
   }
 
   const DO = {

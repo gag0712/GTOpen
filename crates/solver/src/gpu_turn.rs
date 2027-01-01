@@ -74,10 +74,10 @@ pub fn default_path() -> Option<PathBuf> {
 /// A folder every user of the machine can reach: an elevated validator and
 /// a plain generator must open the same file.
 fn shared_dir() -> PathBuf {
-    if cfg!(windows) {
-        if let Some(dir) = std::env::var_os("ProgramData").filter(|v| !v.is_empty()) {
-            return PathBuf::from(dir);
-        }
+    if cfg!(windows)
+        && let Some(dir) = std::env::var_os("ProgramData").filter(|v| !v.is_empty())
+    {
+        return PathBuf::from(dir);
     }
     std::env::temp_dir()
 }

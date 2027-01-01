@@ -29,7 +29,9 @@ use super::{
     locks::{Label, LockBook},
     with_game, Game, Layout, Limits, SpotRequest, TreeInfo, SMALLER,
 };
-use crate::{bad_request, lock_unpoisoned, replace_postflop, ApiError, AppState, SaveRequest};
+use crate::{
+    bad_request, kept, lock_unpoisoned, replace_postflop, ApiError, AppState, SaveRequest,
+};
 
 const MAGIC: &[u8; 8] = b"GTO4PF01";
 const MAX_HEADER: usize = 16 << 20;
@@ -114,21 +116,21 @@ impl Write for Writer<'_> {
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn save_path(name: &str) -> Result<PathBuf, ApiError> {
-    let clean: String = name
-        .chars()
-        .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_' || *c == ' ' || *c == '.')
-        .collect();
-    let clean = clean.trim();
-    if clean.is_empty() || clean.trim_matches('.').trim().is_empty() {
+/// The file of a save. Its name is made as with two and three players, which
+/// is also what the page goes by when it asks before a save is written over.
+pub(crate) fn save_path(name: &str) -> Result<PathBuf, ApiError> {
+    let name = crate::sanitize_name(name)?;
+    if name.trim_matches(['.', ' ']).is_empty() {
         return Err(bad_request("invalid save name"));
     }
-    crate::named_file(crate::saves_dir(), clean, "gto4").map_err(bad_request)
+    crate::named_file(crate::saves_dir(), &name, "gto4").map_err(bad_request)
 }
 
 pub(super) async fn save(Json(req): Json<SaveRequest>) -> Result<Json<Value>, ApiError> {
     let path = save_path(&req.name)?;
+    let writing = crate::saves::writing(&path);
     with_game(true, move |game, session| {
+        let _writing = writing;
         let page = {
             let st = lock_unpoisoned(&session.status);
             Page {
@@ -350,15 +352,19 @@ pub(super) async fn load(
     Json(req): Json<SaveRequest>,
 ) -> Result<Json<super::Status>, ApiError> {
     let path = save_path(&req.name)?;
+    let reading = crate::saves::reading(&path);
     crate::still_there(&path, &req.name)?;
     let _preparing = super::PREPARING.lock().await;
+    let room = kept::make_room(&app).await;
     let loaded = tokio::task::spawn_blocking(move || {
+        let _reading = reading;
         read_save(File::open(path).map_err(|e| e.to_string())?, limits)
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
     replace_postflop(app, move |_, old| {
+        let _room = room;
         drop(old);
         Ok(install(
             loaded.game,

@@ -5,20 +5,25 @@
 //! share of the chips still unplaced. Expected prize is the sum over places
 //! of payout times that probability.
 //!
-//! The exact sum over finishing orders is computed by dynamic programming
-//! over who has been placed so far. Players with their own stacks (the table)
-//! are tracked individually; players at other tables come in groups of equal
-//! stacks, tracked only by how many of each group have been placed. Equal
-//! stacks are interchangeable under Malmuth–Harville, so this is exact, and a
-//! field of hundreds of equal stacks costs no more than a few dozen places.
-//! Only states with fewer players placed than there are paid places matter.
+//! Counted by who has been placed so far, the work doubles with every player
+//! who has a stack of their own. [`Race`] counts the same chances another
+//! way. Give every player a clock that rings once, at a random moment, the
+//! more chips the sooner (exponential, at a rate equal to the stack). The
+//! first to ring is each player with the chance of their share of the chips,
+//! and because such a clock does not know how long it has been waiting, so is
+//! the next one among those still quiet: the clocks ring in the order of
+//! finish.
+//!
+//! At any one moment the clocks have nothing to do with each other, and that
+//! makes it short. A player's prize is the sum over the moments at which
+//! their clock can ring, each with what the place pays that they then take,
+//! and the place hangs on no more than how many others have rung by then. The
+//! field at other tables is the same after every way a hand can end, so its
+//! part in that is counted once.
+use rayon::prelude::*;
 
 pub mod bounty;
 pub mod postflop;
-
-/// Largest dynamic-programming state count priced exactly (table subsets
-/// times group placements, capped at the paid places).
-pub const MAX_STATES: usize = 1 << 19;
 
 /// Players of equal stacks at other tables.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,24 +32,307 @@ pub struct Group {
     pub count: usize,
 }
 
-/// Number of states [`malmuth_harville_groups`] would use, or None past
-/// [`MAX_STATES`].
-pub fn state_count(table: usize, groups: &[Group], payouts: usize) -> Option<usize> {
-    let players = groups
-        .iter()
-        .try_fold(table, |acc, g| acc.checked_add(g.count))?;
+/// How far apart the moments of a race lie on their axis (see `Race::new`).
+///
+/// The more clocks there are, as far as places are paid, the more suddenly
+/// the paid places are gone, in proportion to the root of that number, and
+/// the steps have to be short enough for that. What even steps miss of such a
+/// sum falls with the square of their number in the exponent: at these it is
+/// under 1e-13 of the first prize, where steps a fifth longer would already
+/// miss a hundred times as much. The tests count place by place as well.
+fn step(players: usize, places: usize) -> f64 {
+    0.9 / ((players as f64).min(1.2 * places as f64) + 10.0).sqrt()
+}
+
+/// The most additions a field may take to be priced: a second or two.
+const MOST_WORK: f64 = 2e10;
+
+/// Whether the field beside a table of `seats` players is small enough to be
+/// priced with this many paid places.
+pub fn fits(seats: usize, groups: &[Group], payouts: usize) -> bool {
+    let Some(players) = groups.iter().try_fold(seats, |n, g| n.checked_add(g.count)) else {
+        return false;
+    };
     let places = payouts.min(players);
-    let shift = u32::try_from(table).ok()?;
-    let mut states = 1usize.checked_shl(shift).filter(|&s| s <= MAX_STATES)?;
-    let max_placed = places.saturating_sub(1);
-    for g in groups {
-        let radix = g.count.min(max_placed).checked_add(1)?;
-        states = states.checked_mul(radix)?;
-        if states > MAX_STATES {
-            return None;
+    // each group on every place, as often as the groups are halved
+    let numbers = |g: &Group| (g.count as f64 + 1.0).min(10.0 * (g.count as f64).sqrt() + 2.0);
+    let work: f64 = groups.iter().map(numbers).sum();
+    let kept = if groups.len() > 1 { places } else { seats };
+    let halved = (groups.len().max(1) as f64).log2() + 1.0;
+    60.0 / step(players, places) * work * kept as f64 * halved <= MOST_WORK
+}
+
+/// By a moment, the chance that the clock of a stack is still quiet, and that
+/// it has rung.
+fn quiet_or_rung(stack: f64, moment: f64) -> (f64, f64) {
+    let x = -stack * moment;
+    (x.exp(), -x.exp_m1())
+}
+
+/// How many of `count` clocks have rung: the first number with a chance worth
+/// counting, and the chances from there on.
+fn rings(count: usize, (quiet, rung): (f64, f64)) -> (usize, Vec<f64>) {
+    const NOTHING: f64 = 1e-18;
+    // from the likeliest number down and up, each chance from the one before
+    let top = (((count as f64 + 1.0) * rung) as usize).min(count);
+    let mut chances = vec![1.0];
+    let mut last = 1.0;
+    for n in (1..=top).rev() {
+        last *= n as f64 * quiet / ((count - n + 1) as f64 * rung);
+        if last < NOTHING {
+            break;
+        }
+        chances.push(last);
+    }
+    let first = top + 1 - chances.len();
+    chances.reverse();
+    last = 1.0;
+    for n in top..count {
+        last *= (count - n) as f64 * rung / ((n + 1) as f64 * quiet);
+        if last < NOTHING {
+            break;
+        }
+        chances.push(last);
+    }
+    let all: f64 = chances.iter().sum();
+    chances.iter_mut().for_each(|chance| *chance /= all);
+    (first, chances)
+}
+
+/// What the next `kept` places pay on average, when `pays` says what each
+/// pays and `count` more clocks, with these chances, may ring before.
+fn past(mut pays: Vec<f64>, kept: usize, count: usize, chances: (f64, f64)) -> Vec<f64> {
+    if count > 6 {
+        let (first, rings) = rings(count, chances);
+        let mut out = vec![0.0; kept];
+        for (n, chance) in (first..pays.len()).zip(rings) {
+            for (out, pay) in out.iter_mut().zip(&pays[n..]) {
+                *out += chance * pay;
+            }
+        }
+        return out;
+    }
+    // so few are quicker one after the other
+    for _ in 0..count {
+        for m in 1..pays.len() {
+            pays[m - 1] = chances.0 * pays[m - 1] + chances.1 * pays[m];
+        }
+        if let Some(last) = pays.last_mut() {
+            *last *= chances.0;
         }
     }
-    Some(states)
+    pays.truncate(kept);
+    pays
+}
+
+/// Prices the stacks of one table beside a field that stays as it is, for as
+/// many ends of a hand as are asked for.
+pub struct Race {
+    field: Vec<Group>,
+    /// As far as places are paid and there are players to take them.
+    payouts: Vec<f64>,
+    seats: usize,
+    /// The table's chips, and the smallest stack the moments go on for.
+    chips: f64,
+    least: f64,
+    /// The moments, and how much each counts.
+    moments: Vec<f64>,
+    weights: Vec<f64>,
+    /// By how many of the table have rung, and by moment: what the next place
+    /// pays on average over how many of the field have.
+    pays: Vec<f64>,
+}
+
+impl Race {
+    /// For a table of `seats` players who have `chips` between them and none
+    /// of whom, as long as they have any, has less than `least`.
+    pub fn new(seats: usize, chips: f64, least: f64, groups: &[Group], payouts: &[f64]) -> Race {
+        let mut field: Vec<Group> = groups.iter().copied().filter(|g| g.count > 0).collect();
+        // the largest last: by then few places are left to be looked at
+        field.sort_by_key(|g| g.count);
+        let elsewhere: usize = field.iter().map(|g| g.count).sum();
+        let players = seats + elsewhere;
+        let paid = payouts.iter().take(players).rposition(|&x| x > 0.0);
+        let payouts = payouts[..paid.map_or(0, |k| k + 1)].to_vec();
+        let all = chips + field.iter().map(|g| g.stack * g.count as f64).sum::<f64>();
+        let least = field.iter().map(|g| g.stack).fold(least, f64::min);
+
+        // Moments t = e^(x - e^-x) over all the chips, at even steps of x: the
+        // sum falls off at both ends faster than any power, so a plain sum
+        // comes to the integral. By the first of them nobody has rung, and
+        // after the last nobody is quiet.
+        let step = step(players, payouts.len());
+        let end = ((40.0 * all).ln() - least.ln()).min(700.0);
+        let steps = (-3.7 / step).ceil() as i64..=(end / step).ceil() as i64;
+        let mut at: Vec<(f64, f64, Vec<f64>)> = steps
+            .into_par_iter()
+            .map(|k| {
+                let x = k as f64 * step;
+                let moment = (x - (-x).exp()).exp() / all;
+                let mut pays = payouts.clone();
+                let mut later = players;
+                for g in &field {
+                    later -= g.count;
+                    let kept = later.max(1).min(payouts.len());
+                    pays = past(pays, kept, g.count, quiet_or_rung(g.stack, moment));
+                }
+                pays.resize(seats.max(1), 0.0);
+                (moment, step * moment * (1.0 + (-x).exp()), pays)
+            })
+            .collect();
+        // from some moment on all the prizes are gone
+        let most = payouts.iter().copied().fold(0.0, f64::max);
+        while at
+            .last()
+            .is_some_and(|(_, _, pays)| pays.iter().all(|&x| x <= 1e-20 * most))
+        {
+            at.pop();
+        }
+        let pays = (0..seats).flat_map(|m| at.iter().map(move |(_, _, pays)| pays[m]));
+        Race {
+            pays: pays.collect(),
+            moments: at.iter().map(|x| x.0).collect(),
+            weights: at.iter().map(|x| x.1).collect(),
+            field,
+            payouts,
+            seats,
+            chips,
+            least,
+        }
+    }
+
+    /// The expected prize of each player with one of `stacks`, all of them
+    /// above 0, when these are all the table has left.
+    pub fn prizes(&self, stacks: &[f64]) -> Vec<f64> {
+        let mut prizes = vec![0.0; stacks.len()];
+        if self.moments.is_empty() {
+            return prizes;
+        }
+        if stacks.len() == 1 && self.field.is_empty() {
+            return self.payouts[..1].to_vec(); // the last player left
+        }
+        let least = stacks.iter().copied().fold(f64::INFINITY, f64::min);
+        if least < self.least {
+            let race = Race::new(self.seats, self.chips, least, &self.field, &self.payouts);
+            return race.prizes(stacks);
+        }
+        let quiet = |stack: &f64| self.moments.iter().map(|t| (-stack * t).exp()).collect();
+        let quiet: Vec<Vec<f64>> = stacks.iter().map(quiet).collect();
+        let pays = self.pays[..stacks.len() * self.moments.len()].to_vec();
+        self.split(&quiet, pays, &mut prizes);
+        prizes.iter_mut().zip(stacks).for_each(|(p, s)| *p *= s);
+        prizes
+    }
+
+    /// The prizes, for each chip, of the players with the clocks `quiet`, when
+    /// `pays` has counted everybody else.
+    fn split(&self, quiet: &[Vec<f64>], pays: Vec<f64>, prizes: &mut [f64]) {
+        if let [quiet] = quiet {
+            let sum = |sum, ((pay, quiet), weight)| sum + pay * quiet * weight;
+            prizes[0] = pays.iter().zip(quiet).zip(&self.weights).fold(0.0, sum);
+        } else if !quiet.is_empty() {
+            let (a, b) = quiet.split_at(quiet.len() / 2);
+            let (of_a, of_b) = prizes.split_at_mut(a.len());
+            self.split(a, self.counted(pays.clone(), b), of_a);
+            self.split(b, self.counted(pays, a), of_b);
+        }
+    }
+
+    /// `pays` when the clocks `quiet` are counted as well.
+    fn counted(&self, mut pays: Vec<f64>, quiet: &[Vec<f64>]) -> Vec<f64> {
+        let moments = self.moments.len();
+        for quiet in quiet {
+            let left = pays.len() - moments;
+            for row in (0..left).step_by(moments) {
+                let (pays, next) = pays[row..].split_at_mut(moments);
+                for ((pay, next), quiet) in pays.iter_mut().zip(next).zip(quiet) {
+                    *pay = *next + quiet * (*pay - *next);
+                }
+            }
+            pays.truncate(left);
+        }
+        pays
+    }
+
+    /// The expected prize of each player of each of `groups`, which are the
+    /// field, beside a table with these stacks.
+    fn field_prizes(&self, stacks: &[f64], groups: &[Group]) -> Vec<f64> {
+        let by_moment: Vec<Vec<f64>> = (self.moments.par_iter())
+            .map(|&moment| {
+                let pays = stacks.iter().fold(self.payouts.clone(), |pays, &stack| {
+                    past(pays, self.payouts.len(), 1, quiet_or_rung(stack, moment))
+                });
+                let mut prizes = vec![0.0; groups.len()];
+                split_field(groups, pays, moment, &mut prizes);
+                prizes
+            })
+            .collect();
+        let mut prizes = vec![0.0; groups.len()];
+        for (at, weight) in by_moment.iter().zip(&self.weights) {
+            prizes
+                .iter_mut()
+                .zip(at)
+                .for_each(|(p, x)| *p += weight * x);
+        }
+        prizes
+    }
+
+    /// Expected prize of each player of the table after a hand. `before` and
+    /// `after` are their chips before and after it (all `before` > 0). Players
+    /// who still have chips share the top places with the field; players who
+    /// busted in this hand finish below them all, a larger starting stack
+    /// finishing higher, with equal starting stacks splitting the places they
+    /// cover.
+    pub fn after_hand(&self, before: &[f64], after: &[f64]) -> Vec<f64> {
+        let n = before.len();
+        assert_eq!(after.len(), n);
+        let alive: Vec<usize> = (0..n).filter(|&i| after[i] > 1e-9).collect();
+        let mut out = vec![0.0; n];
+        let stacks: Vec<f64> = alive.iter().map(|&i| after[i]).collect();
+        for (&i, prize) in alive.iter().zip(self.prizes(&stacks)) {
+            out[i] = prize;
+        }
+        let mut busted: Vec<usize> = (0..n).filter(|&i| after[i] <= 1e-9).collect();
+        busted.sort_by(|&a, &b| before[b].partial_cmp(&before[a]).unwrap());
+        let pay = |place: usize| self.payouts.get(place).copied().unwrap_or(0.0);
+        let mut place = alive.len() + self.field.iter().map(|g| g.count).sum::<usize>();
+        let mut i = 0;
+        while i < busted.len() {
+            let mut j = i + 1;
+            while j < busted.len() && (before[busted[j]] - before[busted[i]]).abs() <= 1e-9 {
+                j += 1;
+            }
+            let share = (place..place + (j - i)).map(pay).sum::<f64>() / (j - i) as f64;
+            for &b in &busted[i..j] {
+                out[b] = share;
+            }
+            place += j - i;
+            i = j;
+        }
+        out
+    }
+}
+
+/// `Race::split` for the groups of a field at one moment: the prize of a
+/// player of each, if it is now that their clock rings.
+fn split_field(groups: &[Group], pays: Vec<f64>, moment: f64, prizes: &mut [f64]) {
+    if let [g] = groups {
+        if g.count > 0 {
+            let chances = quiet_or_rung(g.stack, moment);
+            prizes[0] = g.stack * chances.0 * past(pays, 1, g.count - 1, chances)[0];
+        }
+    } else if !groups.is_empty() {
+        let (a, b) = groups.split_at(groups.len() / 2);
+        let (of_a, of_b) = prizes.split_at_mut(a.len());
+        let places = pays.len();
+        let counted = |pays, groups: &[Group]| {
+            groups.iter().fold(pays, |pays, g| {
+                past(pays, places, g.count, quiet_or_rung(g.stack, moment))
+            })
+        };
+        split_field(a, counted(pays.clone(), b), moment, of_a);
+        split_field(b, counted(pays, a), moment, of_b);
+    }
 }
 
 /// Expected prize of each table player and of each player in each group.
@@ -55,204 +343,167 @@ pub fn malmuth_harville_groups(
     groups: &[Group],
     payouts: &[f64],
 ) -> (Vec<f64>, Vec<f64>) {
-    let n = stacks.len();
-    let mut table = vec![0.0; n];
-    let mut field = vec![0.0; groups.len()];
-    let active_idx: Vec<usize> = groups
-        .iter()
-        .enumerate()
-        .filter_map(|(i, g)| (g.count > 0).then_some(i))
-        .collect();
-    let active_groups: Vec<Group> = active_idx.iter().map(|&i| groups[i]).collect();
-    let players = active_groups
-        .iter()
-        .try_fold(n, |acc, g| acc.checked_add(g.count))
-        .expect("ICM player count overflow");
-    let total: f64 = stacks.iter().sum::<f64>()
-        + active_groups
-            .iter()
-            .map(|g| g.stack * g.count as f64)
-            .sum::<f64>();
-    if players == 0 || total <= 0.0 || !total.is_finite() {
-        return (table, field);
-    }
-    let mut pay: Vec<f64> = payouts.iter().copied().take(players).collect();
-    while pay.last() == Some(&0.0) {
-        pay.pop();
-    }
-    if pay.is_empty() {
-        return (table, field);
-    }
-    // When every player still in finishes in the money, everyone is guaranteed
-    // the bottom prize; subtracting it shrinks the DP by at least one place.
-    let floor = if pay.len() == players && pay[players - 1] > 0.0 {
-        let f = pay[players - 1];
-        for p in &mut pay {
-            *p -= f;
-        }
-        while pay.last() == Some(&0.0) {
-            pay.pop();
-        }
-        f
-    } else {
-        0.0
-    };
-    let mut active_field = vec![0.0; active_groups.len()];
-    let places = pay.len();
-    if places > 0 {
-        let states = state_count(n, &active_groups, places).expect("ICM state space too large");
-        let ng = active_groups.len();
-        let radix: Vec<usize> = active_groups
-            .iter()
-            .map(|g| g.count.min(places - 1) + 1)
-            .collect();
-        let full = 1usize << n;
-        let mut mult = vec![full; ng];
-        for g in 1..ng {
-            mult[g] = mult[g - 1] * radix[g - 1];
-        }
-        let mut sum = vec![0.0f64; full];
-        for mask in 1..full {
-            let low = mask.trailing_zeros() as usize;
-            sum[mask] = sum[mask & (mask - 1)] + stacks[low];
-        }
-        // f[state]: probability that exactly this placement fills the top places.
-        let mut f = vec![0.0f64; states];
-        f[0] = 1.0;
-        let mut placed_of = vec![0usize; ng];
-        let mut group_base = 0usize;
-        loop {
-            let mut group_placed = 0usize;
-            let mut group_rest = 0.0f64;
-            for (g, &c) in active_groups.iter().zip(&placed_of) {
-                group_placed += c;
-                group_rest += (g.count - c) as f64 * g.stack;
-            }
-            if group_placed < places {
-                for mask in 0..full {
-                    let idx = group_base | mask;
-                    let pm = f[idx];
-                    if pm == 0.0 {
-                        continue;
-                    }
-                    let placed = group_placed + mask.count_ones() as usize;
-                    if placed >= places {
-                        continue;
-                    }
-                    // Sum unplaced chips directly so extreme stack ratios never
-                    // suffer catastrophic cancellation.
-                    let rest = sum[(full - 1) ^ mask] + group_rest;
-                    if rest <= 0.0 {
-                        continue;
-                    }
-                    let prize = pay[placed];
-                    let more = placed + 1 < places;
-                    for i in 0..n {
-                        if mask & (1 << i) != 0 {
-                            continue;
-                        }
-                        let p = pm * stacks[i] / rest;
-                        table[i] += p * prize;
-                        if more {
-                            f[idx | (1 << i)] += p;
-                        }
-                    }
-                    for g in 0..ng {
-                        let left = active_groups[g].count - placed_of[g];
-                        if left == 0 {
-                            continue;
-                        }
-                        let p = pm * left as f64 * active_groups[g].stack / rest;
-                        active_field[g] += p * prize;
-                        if more {
-                            f[idx + mult[g]] += p;
-                        }
-                    }
-                }
-            }
-            let mut carry = true;
-            for (p, &r) in placed_of.iter_mut().zip(&radix) {
-                *p += 1;
-                if *p < r {
-                    carry = false;
-                    break;
-                }
-                *p = 0;
-            }
-            if carry {
-                break;
-            }
-            group_base += full;
-        }
-        for (e, g) in active_field.iter_mut().zip(&active_groups) {
-            *e /= g.count as f64;
-        }
-    }
-    if floor > 0.0 {
-        for e in &mut table {
-            *e += floor;
-        }
-        for e in &mut active_field {
-            *e += floor;
-        }
-    }
-    for (&orig_i, &e) in active_idx.iter().zip(&active_field) {
-        field[orig_i] = e;
-    }
-    (table, field)
+    let least = stacks.iter().copied().fold(f64::INFINITY, f64::min);
+    let race = Race::new(stacks.len(), stacks.iter().sum(), least, groups, payouts);
+    (race.prizes(stacks), race.field_prizes(stacks, groups))
 }
 
-/// Expected prize of each player under Malmuth–Harville, every player
-/// tracked individually (see [`malmuth_harville_groups`]).
-pub fn malmuth_harville(stacks: &[f64], payouts: &[f64]) -> Vec<f64> {
-    malmuth_harville_groups(stacks, &[], payouts).0
-}
-
-/// Expected prize of each table player after a hand, and of each player in
-/// each field group (whose stacks the hand doesn't change). `before` and
-/// `after` are the table players' chips before and after the hand (all
-/// `before` > 0). Players who still have chips share the top places;
-/// players who busted in this hand finish below them, a larger starting
-/// stack finishing higher, with equal starting stacks splitting the places
-/// they cover.
-pub fn icm_after_hand(
+/// [`Race::after_hand`] and the prize of each player in each group, for one
+/// hand.
+#[cfg(test)]
+pub(crate) fn icm_after_hand(
     before: &[f64],
     after: &[f64],
     groups: &[Group],
     payouts: &[f64],
 ) -> (Vec<f64>, Vec<f64>) {
-    let n = before.len();
-    assert_eq!(after.len(), n);
-    let alive: Vec<usize> = (0..n).filter(|&i| after[i] > 1e-9).collect();
-    let mut out = vec![0.0; n];
-    let alive_stacks: Vec<f64> = alive.iter().map(|&i| after[i]).collect();
-    let (table, field) = malmuth_harville_groups(&alive_stacks, groups, payouts);
-    for (k, v) in table.into_iter().enumerate() {
-        out[alive[k]] = v;
-    }
-    let mut busted: Vec<usize> = (0..n).filter(|&i| after[i] <= 1e-9).collect();
-    busted.sort_by(|&a, &b| before[b].partial_cmp(&before[a]).unwrap());
-    let pay = |place: usize| payouts.get(place).copied().unwrap_or(0.0);
-    let mut place = alive.len() + groups.iter().map(|g| g.count).sum::<usize>();
-    let mut i = 0;
-    while i < busted.len() {
-        let mut j = i + 1;
-        while j < busted.len() && (before[busted[j]] - before[busted[i]]).abs() <= 1e-9 {
-            j += 1;
-        }
-        let share = (place..place + (j - i)).map(pay).sum::<f64>() / (j - i) as f64;
-        for &b in &busted[i..j] {
-            out[b] = share;
-        }
-        place += j - i;
-        i = j;
-    }
-    (out, field)
+    let alive: Vec<f64> = after.iter().copied().filter(|&x| x > 1e-9).collect();
+    let least = alive.iter().copied().fold(f64::INFINITY, f64::min);
+    let race = Race::new(before.len(), alive.iter().sum(), least, groups, payouts);
+    (
+        race.after_hand(before, after),
+        race.field_prizes(&alive, groups),
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
+
+    /// Every player tracked individually.
+    fn malmuth_harville(stacks: &[f64], payouts: &[f64]) -> Vec<f64> {
+        malmuth_harville_groups(stacks, &[], payouts).0
+    }
+
+    /// Place by place, by how many of each stack have been placed so far: the
+    /// prize of a player of each, given as (stack, how many).
+    fn place_by_place(stacks: &[(f64, usize)], payouts: &[f64]) -> Vec<f64> {
+        let mut placed = BTreeMap::from([(vec![0; stacks.len()], 1.0)]);
+        let mut out = vec![0.0; stacks.len()];
+        let players = stacks.iter().map(|x| x.1).sum();
+        for prize in payouts.iter().take(players) {
+            let mut next: BTreeMap<Vec<usize>, f64> = BTreeMap::new();
+            for (gone, chance) in &placed {
+                let left = |k: usize| (stacks[k].1 - gone[k]) as f64 * stacks[k].0;
+                let rest: f64 = (0..stacks.len()).map(left).sum();
+                for k in (0..stacks.len()).filter(|&k| gone[k] < stacks[k].1) {
+                    let p = chance * left(k) / rest;
+                    out[k] += p * prize / stacks[k].1 as f64;
+                    let mut gone = gone.clone();
+                    gone[k] += 1;
+                    *next.entry(gone).or_default() += p;
+                }
+            }
+            placed = next;
+        }
+        out
+    }
+
+    /// Small and large fields, few places paid and all of them, prizes that
+    /// fall slowly and prizes that end at a step, as in a satellite: always
+    /// the count place by place, to 13 digits of the first prize.
+    #[test]
+    fn a_race_is_the_count_place_by_place() {
+        let table = [12.0, 33.0, 7.0, 51.0, 28.0, 19.0, 44.0, 9.0, 60.0];
+        let mut worst = 0f64;
+        for (seats, groups) in [
+            (2, vec![]),
+            (3, vec![]),
+            (9, vec![]),
+            (4, vec![(0.02, 1), (1e4, 1)]),
+            (3, vec![(25.0, 17)]),
+            (3, vec![(25.0, 40), (4.0, 3)]),
+            (8, vec![(25.0, 144)]),
+            (2, vec![(25.0, 300), (70.0, 30)]),
+            (2, vec![(25.0, 2000)]),
+        ] {
+            let mut stacks: Vec<(f64, usize)> = table[..seats].iter().map(|&s| (s, 1)).collect();
+            stacks.extend(&groups);
+            let players: usize = stacks.iter().map(|x| x.1).sum();
+            let field = groups.iter().map(|&(stack, count)| Group { stack, count });
+            let field: Vec<Group> = field.collect();
+            for places in [1, 2, 3, 9, 20, 60, players / 2, players - 1, players] {
+                if places > players || places == 0 || seats > 4 && places > 160 {
+                    continue;
+                }
+                if players > 1000 && places > 300 || groups.len() == 2 && places > 170 {
+                    continue; // takes the slow count too long
+                }
+                for satellite in [true, false] {
+                    let prize = |k: usize| {
+                        if satellite {
+                            1.0
+                        } else {
+                            1.0 / (k as f64 + 1.0)
+                        }
+                    };
+                    let payouts: Vec<f64> = (0..places).map(prize).collect();
+                    let want = place_by_place(&stacks, &payouts);
+                    let (table, others) =
+                        malmuth_harville_groups(&table[..seats], &field, &payouts);
+                    for (got, want) in table.iter().chain(&others).zip(&want) {
+                        worst = worst.max((got - want).abs());
+                        assert!(
+                            (got - want).abs() < 1e-13,
+                            "{seats} and {groups:?}, {places} paid, {satellite}: {got} and {want}"
+                        );
+                    }
+                }
+            }
+        }
+        println!("at worst {worst:.1e} off");
+    }
+
+    /// The smallest stack a race was made for is no limit: one below it gets
+    /// a race that goes on for longer.
+    #[test]
+    fn a_race_prices_any_stack() {
+        let field = [Group {
+            stack: 20.0,
+            count: 6,
+        }];
+        let payouts = [40.0, 25.0, 15.0, 10.0, 6.0, 4.0, 3.0];
+        let race = Race::new(3, 90.0, 10.0, &field, &payouts);
+        for stacks in [vec![30.0, 40.0, 20.0], vec![1e-7, 89.0], vec![90.0]] {
+            let mut all: Vec<(f64, usize)> = stacks.iter().map(|&s| (s, 1)).collect();
+            all.push((20.0, 6));
+            let want = place_by_place(&all, &payouts);
+            for (got, want) in race.prizes(&stacks).iter().zip(&want) {
+                assert!((got - want).abs() < 1e-11, "{stacks:?}: {got} and {want}");
+            }
+        }
+    }
+
+    /// Two hundred players with two hundred stacks, on the bubble: no count by
+    /// who has been placed could be made of that.
+    #[test]
+    fn every_player_can_have_a_stack_of_their_own() {
+        let table = [25.0, 31.0, 10.0, 40.0, 22.0, 18.0, 3.0, 57.0, 12.0];
+        let field: Vec<Group> = (0..191)
+            .map(|k| Group {
+                stack: 2.0 + 0.37 * k as f64,
+                count: 1,
+            })
+            .collect();
+        let payouts: Vec<f64> = (0..190).map(|k| 1.0 / (k as f64 + 1.0)).collect();
+        assert!(fits(9, &field, 190));
+        let t = std::time::Instant::now();
+        let (table_prizes, others) = malmuth_harville_groups(&table, &field, &payouts);
+        println!("{:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+        let paid: f64 = payouts.iter().sum();
+        let all = table_prizes.iter().chain(&others).sum::<f64>();
+        assert!((all - paid).abs() < 1e-11 * paid, "{all} of {paid}");
+        // more chips, more prize, and the same stacks the same
+        assert!(others.is_sorted());
+        let by_stack = |stack: f64| (stack - 2.0) / 0.37;
+        for (stack, prize) in table.iter().zip(&table_prizes) {
+            let below = others[by_stack(*stack).floor() as usize];
+            let above = others[by_stack(*stack).ceil() as usize];
+            assert!((below..=above).contains(prize), "{stack}: {prize}");
+        }
+    }
 
     /// Brute force over every finishing order.
     fn brute(stacks: &[f64], payouts: &[f64]) -> Vec<f64> {
@@ -388,7 +639,7 @@ mod tests {
             stack: 25.0,
             count: 144,
         }];
-        assert!(state_count(8, &groups, 150).is_some());
+        assert!(fits(8, &groups, 150));
         let t0 = std::time::Instant::now();
         let (t, f) = malmuth_harville_groups(&table, &groups, &payouts);
         assert!(t0.elapsed().as_secs_f64() < 1.0);
@@ -397,17 +648,6 @@ mod tests {
         // ICM favours the 3bb stack: worth more than its chip share.
         let chip = 3.0 / (178.0 + 144.0 * 25.0) * paid;
         assert!(t[6] > chip, "{} vs {chip}", t[6]);
-        assert_eq!(
-            state_count(
-                9,
-                &[Group {
-                    stack: 20.0,
-                    count: 4000
-                }],
-                4000
-            ),
-            None
-        );
     }
 
     #[test]
@@ -534,21 +774,19 @@ mod tests {
     }
 
     #[test]
-    fn state_count_rejects_overflow() {
-        assert_eq!(
-            state_count(
-                2,
-                &[Group {
-                    stack: 10.0,
-                    count: usize::MAX,
-                }],
-                3
-            ),
-            None
-        );
-        assert_eq!(state_count(usize::MAX, &[], 3), None);
-        assert_eq!(state_count(64, &[], 3), None);
-        #[cfg(target_pointer_width = "64")]
-        assert_eq!(state_count(1usize << 32, &[], 3), None);
+    fn a_field_without_end_is_refused() {
+        let field = |count: usize| [Group { stack: 10.0, count }];
+        assert!(!fits(2, &field(usize::MAX), 3));
+        assert!(!fits(9, &field(1 << 50), 3));
+        // the largest there are, and every one of 2,000 players on their own
+        assert!(fits(9, &field(100_000), 15_000));
+        assert!(fits(9, &[field(300)[0], field(200)[0], field(500)[0]], 150));
+        let own = |k: usize| Group {
+            stack: 5.0 + k as f64,
+            count: 1,
+        };
+        assert!(fits(9, &(0..2000).map(own).collect::<Vec<_>>(), 300));
+        assert!(!fits(9, &(0..200_000).map(own).collect::<Vec<_>>(), 30_000));
+        assert!(fits(9, &[], 9) && fits(2, &[], 1) && fits(3, &field(1), 0));
     }
 }

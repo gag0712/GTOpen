@@ -102,11 +102,11 @@ fn reference(s: &PreflopSolver) -> (Vec<f64>, Vec<f64>) {
             let br = s.traverse(
                 0,
                 p,
-                &mut s.root_reaches(),
+                &mut held(&s.root_reaches()),
                 if s.constrained_br(p) { 3 } else { 2 },
                 0,
             );
-            let avg = s.traverse(0, p, &mut s.root_reaches(), 1, 0);
+            let avg = s.traverse(0, p, &mut held(&s.root_reaches()), 1, 0);
             let (mut g, mut ev) = (0f64, 0f64);
             for h in 0..NUM_CLASSES {
                 let w = class_prob(h) as f64;
@@ -121,8 +121,8 @@ fn parity(s: &PreflopSolver) {
     let before = s.arena_snapshot();
     for p in 0..s.n {
         for mode in [2, 3] {
-            let br = s.traverse(0, p, &mut s.root_reaches(), mode, 0);
-            let avg = s.traverse(0, p, &mut s.root_reaches(), 1, 0);
+            let br = s.traverse(0, p, &mut held(&s.root_reaches()), mode, 0);
+            let avg = s.traverse(0, p, &mut held(&s.root_reaches()), 1, 0);
             for needs in [
                 CheckpointNeeds {
                     br: true,
@@ -138,7 +138,7 @@ fn parity(s: &PreflopSolver) {
                 },
             ] {
                 let paired = s
-                    .traverse_checkpoint(0, p, &mut s.root_reaches(), mode, needs, 0)
+                    .traverse_checkpoint(0, p, &mut held(&s.root_reaches()), mode, needs, 0)
                     .unwrap();
                 if needs.br {
                     assert_eq!(
@@ -227,9 +227,10 @@ fn paired_checkpoint_matches_full_roots_dense_sparse_and_learning() {
 
 /// A folded seat's result is written down where it folds. Playing the rest of
 /// the hand out, terminal by terminal, comes to the same. In a seven-deuce game
-/// it still pays the prize to whoever wins it, so there it is played out.
-/// With folded cards the chances of what a seat does add up to that of getting
-/// to it, but only roughly for a seat that acts again after others.
+/// that everyone pays in it still pays the prize to whoever wins it, so there it
+/// is played out. With folded cards the chances of what a seat does add up to
+/// that of getting to it, but only roughly for a seat that acts again after
+/// others.
 #[test]
 fn a_folded_seat_is_worth_the_same_played_out_to_the_end() {
     fn played_out(s: &PreflopSolver, node: usize, p: usize, reaches: &[Vec<f32>]) -> Vec<f64> {
@@ -251,15 +252,25 @@ fn a_folded_seat_is_worth_the_same_played_out_to_the_end() {
         }
         sum
     }
-    fn visit(s: &PreflopSolver, node: usize, reaches: &[Vec<f32>], near: f64, checked: &mut usize) {
+    fn visit(
+        s: &PreflopSolver,
+        node: usize,
+        reaches: &[Vec<f32>],
+        settles: bool,
+        checked: &mut usize,
+    ) {
         let nd = &s.nodes[node];
         if nd.kind != KIND_ACTION {
             return;
         }
+        let near = match s.cfg.folded_cards && settles {
+            true => 0.03,
+            false => 1e-5,
+        };
         for p in (0..s.n).filter(|&p| nd.live & (1 << p) == 0) {
-            assert_eq!(s.settled(nd, p), s.cfg.side_game.is_none());
+            assert_eq!(s.settled(nd, p), settles);
             let full = played_out(s, node, p, reaches);
-            let short = s.traverse(node, p, &mut reaches.to_vec(), 1, PAR_DEPTH);
+            let short = s.traverse(node, p, &mut held(reaches), 1, PAR_DEPTH);
             for (h, (a, b)) in short.iter().zip(&full).enumerate() {
                 assert!(
                     (*a as f64 - b).abs() < near * b.abs().max(1e-3),
@@ -274,28 +285,32 @@ fn a_folded_seat_is_worth_the_same_played_out_to_the_end() {
             for h in 0..NUM_CLASSES {
                 r[nd.actor as usize][h] *= sigma[a * NUM_CLASSES + h];
             }
-            visit(s, s.child(node, a), &r, near, checked);
+            visit(s, s.child(node, a), &r, settles, checked);
         }
     }
-    for (card_removal, folded_cards, prize) in [
-        (false, false, false),
-        (true, false, false),
-        (true, false, true),
-        (true, true, false),
+    // who pays for 7-2: everyone, or only those still in
+    let prize = |everyone| crate::side_game::SideGame::SevenDeuce {
+        amount: 5.0,
+        suited: true,
+        everyone,
+    };
+    for (card_removal, folded_cards, side_game, settles) in [
+        (false, false, None, true),
+        (true, false, None, true),
+        (true, false, Some(prize(true)), false),
+        (true, false, Some(prize(false)), false),
+        (true, true, None, true),
+        (true, true, Some(prize(true)), false),
+        (true, true, Some(prize(false)), true),
     ] {
         let mut cfg = fixture(4, false).cfg.clone();
         (cfg.card_removal, cfg.folded_cards) = (card_removal, folded_cards);
         cfg.ante = 0.25;
-        cfg.side_game = prize.then_some(crate::side_game::SideGame::SevenDeuce {
-            amount: 5.0,
-            suited: true,
-            everyone: true,
-        });
+        cfg.side_game = side_game;
         let mut s = PreflopSolver::new(cfg, table()).unwrap();
         seed(&mut s, true);
         let mut checked = 0;
-        let near = if folded_cards { 0.03 } else { 1e-5 };
-        visit(&s, 0, &s.root_reaches(), near, &mut checked);
+        visit(&s, 0, &s.root_reaches(), settles, &mut checked);
         assert!(checked > 5_000, "{checked}");
     }
 }
@@ -426,8 +441,8 @@ fn paired_checkpoint_sequential_roots_restore_nonunit_reaches() {
                             .collect()
                     })
                     .collect();
-                let old_br = s.traverse(0, p, &mut reaches.clone(), mode, PAR_DEPTH);
-                let old_avg = s.traverse(0, p, &mut reaches.clone(), 1, PAR_DEPTH);
+                let old_br = s.traverse(0, p, &mut held(&reaches), mode, PAR_DEPTH);
+                let old_avg = s.traverse(0, p, &mut held(&reaches), 1, PAR_DEPTH);
                 for needs in [
                     CheckpointNeeds {
                         br: true,
@@ -442,7 +457,7 @@ fn paired_checkpoint_sequential_roots_restore_nonunit_reaches() {
                         avg: true,
                     },
                 ] {
-                    let mut actual_reaches = reaches.clone();
+                    let mut actual_reaches = held(&reaches);
                     let got = s
                         .traverse_checkpoint(0, p, &mut actual_reaches, mode, needs, PAR_DEPTH)
                         .unwrap();
@@ -454,7 +469,7 @@ fn paired_checkpoint_sequential_roots_restore_nonunit_reaches() {
                     }
                     for q in 0..s.n {
                         assert_eq!(
-                            f32_bits(&actual_reaches[q]),
+                            f32_bits(actual_reaches[q].weights()),
                             f32_bits(&reaches[q]),
                             "restored seat {q}"
                         );
@@ -576,8 +591,8 @@ fn paired_checkpoint_all_fold_frontier_stress() {
             (0..s.n)
                 .into_par_iter()
                 .map(|p| {
-                    let br = s.traverse(0, p, &mut s.root_reaches(), 2, 0);
-                    let avg = s.traverse(0, p, &mut s.root_reaches(), 1, 0);
+                    let br = s.traverse(0, p, &mut held(&s.root_reaches()), 2, 0);
+                    let avg = s.traverse(0, p, &mut held(&s.root_reaches()), 1, 0);
                     let (mut g, mut ev) = (0f64, 0f64);
                     for h in 0..NUM_CLASSES {
                         let w = class_prob(h) as f64;
@@ -659,6 +674,67 @@ fn action_values_add_up_to_the_best_reply_and_a_fold_costs_what_is_in() {
         }
     }
     assert!(fixture(2, false).action_values(&[9]).is_err());
+}
+
+#[test]
+fn the_walk_for_action_values_is_the_best_reply_when_no_line_is_rare() {
+    let needs = CheckpointNeeds {
+        br: true,
+        avg: false,
+    };
+    for (n, ruled) in [(2, false), (3, false), (3, true), (4, false), (4, true)] {
+        let mut s = fixture(n, true);
+        seed(&mut s, true);
+        if ruled {
+            // a seat that keeps to its model, a frozen one and a locked decision
+            let models = (0..n).map(|q| (q == 0).then(|| profile(true))).collect();
+            s.set_table_keep((0..n).map(|q| q == 1).collect(), models)
+                .unwrap();
+            s.lock_point(&[1, 1], Some(policy(0.5, 0.3))).unwrap();
+        }
+        for p in 0..n {
+            let mode = if s.constrained_br(p) { 3 } else { 2 };
+            for depth in [0, PAR_DEPTH] {
+                let mut reaches = s.root_reaches();
+                let want = s
+                    .traverse_checkpoint(0, p, &mut held(&reaches), mode, needs, depth)
+                    .unwrap();
+                let got = s
+                    .reply_values(0, p, &mut reaches, f64::INFINITY, depth, &|| false)
+                    .unwrap();
+                for (got, want) in got.iter().zip(&want.br.unwrap()) {
+                    let near = 1e-5 * want.abs().max(1e-3);
+                    assert!((got - want).abs() <= near, "{n} seat {p}: {got} vs {want}");
+                }
+                assert_eq!(reaches, s.root_reaches(), "restored");
+            }
+        }
+    }
+}
+
+#[test]
+fn action_values_leave_out_the_lines_the_others_hardly_ever_take() {
+    let mut s = fixture(3, false);
+    seed(&mut s, false);
+    // everyone raises about once in a hundred million hands
+    let sums = unsafe { s.strat_sum.slice_mut() };
+    for nd in s.nodes.iter().filter(|nd| nd.kind == KIND_ACTION) {
+        let raise = nd.data_off + (nd.actions.len() - 1) * NUM_CLASSES;
+        sums[raise..raise + NUM_CLASSES].fill(1e-7);
+    }
+    // one thread, so that the pots it prices can be counted
+    let walk = |chance: f64| {
+        TRACE.with(|t| *t.borrow_mut() = Some(Trace::default()));
+        let v = s.reply_values(0, 0, &mut s.root_reaches(), chance, PAR_DEPTH, &|| false);
+        let ends = TRACE.with(|t| t.borrow_mut().take().unwrap().terminals);
+        (v.unwrap(), ends)
+    };
+    let ((all, every), (some, priced)) = (walk(f64::INFINITY), walk(1.0));
+    assert!(priced * 2 < every, "{priced} of {every}");
+    for h in 0..NUM_CLASSES {
+        assert!((all[h] - some[h]).abs() < 1e-5, "{} vs {}", all[h], some[h]);
+    }
+    assert!(s.action_values_until(&[], &|| true).is_err());
 }
 
 #[test]

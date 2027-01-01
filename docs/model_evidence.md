@@ -18,7 +18,7 @@ painted hand probabilities, including the units and normalized size weights.
 | Stat-derived | A freshly generated range infers hand composition from aggregate tendencies and reference ordering. |
 | Stored policy | The range is saved, copied or modified and its exact hand-history origin cannot be verified. Keeping source stats does not certify an edited range. |
 | Solver / Adaptive solver / Frozen strategy | A solver strategy applies, possibly learned only above the profile's adaptive threshold or retained from an earlier solve. |
-| Point lock | A node-specific lock overrides the player model. |
+| Locked by you | The decision is locked, in the lab's NODE LOCKING box or over the API. The lock wins over the solver and over a player model. |
 
 These labels describe **provenance, not confidence**. A large pooled sample is
 not a large sample of every hand at every price and stack depth. Known-card

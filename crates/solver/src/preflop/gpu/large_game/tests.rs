@@ -10,6 +10,7 @@ use crate::preflop::{
     equity::EquityTable,
     leaf3::{constant_net3, OUTPUTS3},
     leafnet::constant_net,
+    three_way::MODEL,
     PreflopConfig,
 };
 
@@ -46,6 +47,12 @@ fn game(
     s
 }
 
+/// The same with pots of three by the exact table, as a new game has them.
+fn exact(mut s: PreflopSolver) -> PreflopSolver {
+    s.set_multiway_equity_model(MODEL).unwrap();
+    s
+}
+
 const NONE: (u32, u32) = (u32::MAX, u32::MAX);
 const TERMINAL: i32 = 9;
 
@@ -57,6 +64,8 @@ struct Model<'a> {
     plan: &'a Plan,
     lists: &'a Lists,
     normal_src: Vec<u32>,
+    /// `RemovalGpu::d_fit_at`
+    fit_at: Vec<u32>,
     reach: Vec<(u32, u32)>,
     mass: Vec<(u32, u32)>,
     val: Vec<(u32, u32)>,
@@ -80,6 +89,7 @@ impl<'a> Model<'a> {
             plan,
             lists,
             normal_src: reach_sources(s),
+            fit_at: removal::fit_nodes(s),
             reach: vec![NONE; plan.reach_blocks],
             mass: vec![NONE; plan.reach_blocks],
             val: vec![NONE; plan.value_blocks],
@@ -230,15 +240,40 @@ impl<'a> Steps for Model<'a> {
                 .copied()
                 .eq(terms.iter().copied().filter(|&i| keep(i as usize)))
         };
+        let one_pot = |i: usize| s.nodes[i].side_pots.is_empty();
         if !kind_ok(slice(&self.lists.mw, chunk.mw_terms), &|i| {
-            coupled_terminal(s, &s.nodes[i])
+            coupled_terminal(s, &s.nodes[i]) && one_pot(i)
         }) {
             return Err("multiway list is not this part's".into());
         }
         if !kind_ok(slice(&self.lists.hu, chunk.hu), &|i| {
-            s.nodes[i].kind == KIND_POT_SHARE && s.nodes[i].live.count_ones() == 2
+            s.nodes[i].kind == KIND_POT_SHARE && s.nodes[i].live.count_ones() == 2 && one_pot(i)
         }) {
             return Err("heads-up list is not this part's".into());
+        }
+        for (range, sampled) in chunk.sides.into_iter().zip([true, false]) {
+            if !kind_ok(slice(&self.lists.side_pots.terms, range), &|i| {
+                !one_pot(i) && coupled_terminal(s, &s.nodes[i]) == sampled
+            }) {
+                return Err("side-pot list is not this part's".into());
+            }
+        }
+        if let Some(game) = &s.seven_deuce {
+            let (first, count) = chunk.seven_deuce;
+            let stakes = &game.stakes[first as usize..(first + count) as usize];
+            let nodes: Vec<u32> = stakes.iter().map(|x| x.node).collect();
+            if !kind_ok(&nodes, &|i| game.at(i).is_some()) {
+                return Err("seven-deuce list is not this part's".into());
+            }
+        }
+        // the ranges whose rows seat p reads are this pass's
+        if s.icm.is_some() {
+            let rows = &plan.prize_rows[chunk.index];
+            for block in (0..2).flat_map(|splits| rows.read_by(pu, splits)) {
+                if self.reach[block].1 != self.epoch || self.mass[block] != self.reach[block] {
+                    return Err(format!("prizes: block {block} has no fresh total"));
+                }
+            }
         }
         let leaves: HashSet<u32> = self.lists.leaf.iter().copied().collect();
         if !kind_ok(slice(&self.lists.leaf, chunk.leaf), &|i| {
@@ -252,20 +287,41 @@ impl<'a> Steps for Model<'a> {
         }) {
             return Err("three-player learned list is not this part's".into());
         }
+        // (every side pot of three is a job of its own)
+        let jobs = terms.iter().flat_map(|&i| {
+            let nd = &s.nodes[i as usize];
+            let sides = nd.side_pots.iter().filter(|(_, m)| m.count_ones() == 3);
+            let count = match nd.side_pots.is_empty() {
+                true => exact_terminal(s, nd) as usize,
+                false => sides.count() * s.three_way.is_some() as usize,
+            };
+            std::iter::repeat_n(i, count)
+        });
+        if !jobs.eq(slice(&self.lists.three, chunk.three).iter().copied()) {
+            return Err("the exact table's list is not this part's".into());
+        }
         if chunk.mw.union > plan.mw_union_max
             || chunk.mw.capacity > plan.mw_capacity_max
             || chunk.mw_terms.1 as usize > plan.mw_terms_max
+            || chunk.sides[0].1 as usize > plan.sp_terms_max
             || chunk.eq.union > plan.eq_union_max
         {
             return Err("a part's scratch is larger than the plan's".into());
         }
-        for &nd in terms {
+        for (i, &nd) in terms.iter().enumerate() {
             let nd = nd as usize;
             let node = &s.nodes[nd];
             for q in 0..np {
                 self.range_ok(nd, q, "terminal")?;
             }
-            if node.kind == KIND_POT_SHARE && (node.live >> pu) & 1 != 0 {
+            // how the others' cards go together, where this seat's result was known
+            if let Some(&at) = self.fit_at.get((t0 as usize + i) * np + pu) {
+                for q in (0..np).filter(|&q| q != pu) {
+                    self.range_ok(at as usize, q, "folded cards")?;
+                }
+            }
+            let showdown = node.kind == KIND_POT_SHARE && !exact_terminal(s, node);
+            if showdown && (node.live >> pu) & 1 != 0 {
                 let multiway = coupled_terminal(s, node);
                 let (t, slots, blocks, work) = if multiway {
                     (&chunk.mw, &plan.mw_slots, &plan.mw_blocks, &plan.mw_work)
@@ -410,10 +466,17 @@ impl<'a> Steps for Model<'a> {
 fn fixtures() -> Vec<(&'static str, PreflopSolver)> {
     vec![
         ("heads-up", game(2, "static", &[2.5], 3, false)),
-        ("3 seats", game(3, "static", &[2.5], 3, true)),
-        ("3 seats learned", game(3, "leafnet", &[2.5], 3, true)),
-        ("4 seats two opens", game(4, "static", &[2.5, 4.0], 3, true)),
-        ("6 seats", game(6, "static", &[2.5], 2, false)),
+        ("3 seats", exact(game(3, "static", &[2.5], 3, true))),
+        (
+            "3 seats learned, sample deals",
+            game(3, "leafnet", &[2.5], 3, true),
+        ),
+        (
+            "4 seats two opens",
+            exact(game(4, "static", &[2.5, 4.0], 3, true)),
+        ),
+        ("6 seats", exact(game(6, "static", &[2.5], 2, false))),
+        ("6 seats, sample deals", game(6, "static", &[2.5], 2, false)),
     ]
 }
 
@@ -433,10 +496,10 @@ fn net3_fixtures() -> Vec<(&'static str, PreflopSolver)> {
     vec![
         (
             "3 seats three-player net",
-            with_net(game(3, "leafnet", &[2.5], 3, true)),
+            with_net(exact(game(3, "leafnet", &[2.5], 3, true))),
         ),
         (
-            "4 seats three-player net",
+            "4 seats three-player net, sample deals",
             with_net(game(4, "leafnet", &[2.5, 4.0], 3, false)),
         ),
     ]
@@ -444,7 +507,8 @@ fn net3_fixtures() -> Vec<(&'static str, PreflopSolver)> {
 
 #[test]
 fn every_read_finds_what_the_normal_plan_holds_there() {
-    for (name, s) in fixtures().into_iter().chain(net3_fixtures()) {
+    let paid = prize_tests::fixtures();
+    for (name, s) in fixtures().into_iter().chain(net3_fixtures()).chain(paid) {
         let lists = Lists::build(&s).unwrap();
         assert_eq!(
             lists.leaf3.len(),
@@ -476,11 +540,24 @@ fn every_read_finds_what_the_normal_plan_holds_there() {
                 .map(|x| x.1 as usize)
                 .sum();
             assert_eq!(spans, actions, "{at}");
-            let mut next = [0u32; 5];
-            for c in &plan.chunks {
-                for (k, range) in [c.terms, c.hu, c.leaf, c.mw_terms, c.leaf3]
-                    .into_iter()
-                    .enumerate()
+            let coupled = lists.side_pots.coupled;
+            let mut next = [0, 0, 0, 0, 0, 0, 0, coupled as u32, 0];
+            for (index, c) in plan.chunks.iter().enumerate() {
+                assert_eq!(c.index, index, "{at}");
+                let [sampled, others] = c.sides;
+                for (k, range) in [
+                    c.terms,
+                    c.hu,
+                    c.leaf,
+                    c.mw_terms,
+                    c.leaf3,
+                    c.three,
+                    sampled,
+                    others,
+                    c.seven_deuce,
+                ]
+                .into_iter()
+                .enumerate()
                 {
                     assert_eq!(range.0, next[k], "{at}: terminal ranges follow on");
                     next[k] += range.1;
@@ -497,10 +574,20 @@ fn every_read_finds_what_the_normal_plan_holds_there() {
                     lists.hu.len(),
                     lists.leaf.len(),
                     lists.mw.len(),
-                    lists.leaf3.len()
+                    lists.leaf3.len(),
+                    lists.three.len(),
+                    coupled,
+                    lists.side_pots.count,
+                    s.seven_deuce.as_ref().map_or(0, |game| game.stakes.len()),
                 ],
                 "{at}"
             );
+            let rows = if s.icm.is_some() {
+                plan.chunks.len()
+            } else {
+                0
+            };
+            assert_eq!(plan.prize_rows.len(), rows, "{at}");
             assert!(
                 plan.reach_blocks <= s.nodes.len() + np - 1 && plan.value_blocks <= s.nodes.len(),
                 "{at}"
@@ -600,6 +687,15 @@ fn the_model_catches_a_wrong_block_or_slot() {
     let mut model = Model::new(&s, &plan, &lists);
     let failed = (0..np as i32).any(|p| run_sweep(&plan, &mut model, np, p, 0).is_err());
     assert!(failed);
+    // folded cards looked up in another part, whose ranges are gone by then
+    let [first, last] = [&good.chunks[0], good.chunks.last().unwrap()].map(|c| c.terms.0 as usize);
+    let failed = (0..np).any(|p| {
+        let mut model = Model::new(&s, &good, &lists);
+        assert!(run_sweep(&good, &mut model, np, p as i32, 0).is_ok());
+        model.fit_at[last * np + p] = lists.terms[first];
+        run_sweep(&good, &mut model, np, p as i32, 0).is_err()
+    });
+    assert!(failed);
 }
 
 #[test]
@@ -641,18 +737,20 @@ fn the_cut_shrinks_what_the_card_holds_and_budgets_decide_the_rest() {
         let least = plan.fixed_bytes(&s, &lists).unwrap() + one;
         let nets = leafnet::LeafNetGpu::bytes(&s) + leaf3::Leaf3Gpu::net_bytes(&s);
         assert!(nets > 0, "{name}");
+        // (three players: the exact table prices their pots, without batches)
+        let batches = |samples: usize| if lists.mw.is_empty() { 0 } else { samples };
         let tight = plan.fit(&s, &lists, least, None).unwrap().unwrap();
         assert_eq!((tight.nets, tight.need_bytes), (false, least), "{name}");
         let next = plan.fit(&s, &lists, least + nets, None).unwrap().unwrap();
         assert_eq!(
             (next.nets, next.batch, next.eq_cache, next.need_bytes),
-            (true, 1, false, least + nets),
+            (true, batches(1), false, least + nets),
             "{name}"
         );
         let (_, full) = choose(&s, &lists, 100_000).unwrap();
         assert_eq!(
             (full.nets, full.batch, full.eq_cache),
-            (true, 32, true),
+            (true, batches(32), true),
             "{name}"
         );
     }
@@ -686,7 +784,7 @@ fn named_net3_fixtures() -> Vec<(&'static str, PreflopSolver)> {
     let named = |n: usize, opens: &[f64]| {
         let mut cfg = game(n, "leafnet", opens, 3, true).cfg;
         cfg.leaf_net_3p = Some("v1".into());
-        let s = PreflopSolver::new(cfg, table()).unwrap();
+        let s = exact(PreflopSolver::new(cfg, table()).unwrap());
         assert!(s.leaf3_terminals().unwrap() > 0);
         s
     };
@@ -699,6 +797,8 @@ fn named_net3_fixtures() -> Vec<(&'static str, PreflopSolver)> {
 #[test]
 fn the_size_walk_estimate_is_close_and_never_under() {
     for (name, s) in fixtures().into_iter().chain(named_net3_fixtures()) {
+        // (it takes every game for a new one)
+        let s = exact(s);
         let est = crate::preflop::estimate_tree(&s.cfg).unwrap();
         let (before, built) = (large_need_of(&s.cfg, &est), large_need_mb(&s));
         assert!(
@@ -709,6 +809,15 @@ fn the_size_walk_estimate_is_close_and_never_under() {
             before <= built * 1.05 + 25.0,
             "{name}: estimate {before} far over the built game's {built}"
         );
+        // what folded cards take would be lost in the room to spare
+        let mut older = s.cfg.clone();
+        older.folded_cards = false;
+        let (more, list) = (
+            before - large_need_of(&older, &est),
+            removal::fit_nodes_len(&s) as f64 * 4e-6,
+        );
+        assert_eq!(list > 0.0, s.cfg.folded_cards, "{name}");
+        assert!((more - list).abs() < 1e-9 * before, "{name}: {more} {list}");
     }
 }
 
@@ -730,7 +839,7 @@ fn games_outside_the_mode_are_declined() {
 
 /// These need a card: `cargo test --release --features gpu -p solver --lib on_the_card -- --test-threads=1`
 /// (`--features rocm` for an AMD card).
-mod on_the_card {
+pub(super) mod on_the_card {
     use super::*;
 
     fn bits(g: &PreflopGpu) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
@@ -765,7 +874,7 @@ mod on_the_card {
 
     /// Memory in use, as CUDA counts it.
     #[cfg(not(feature = "rocm"))]
-    fn used_bytes(ctx: &Arc<CudaContext>) -> u64 {
+    pub(in super::super) fn used_bytes(ctx: &Arc<CudaContext>) -> u64 {
         ctx.synchronize().unwrap();
         ctx.bind_to_thread().unwrap();
         let mut bytes = 0u64;
@@ -784,7 +893,7 @@ mod on_the_card {
     /// The same by the buffers there are on an AMD card, which has no pool to
     /// ask, and by what is free on an NVIDIA card.
     #[cfg(feature = "rocm")]
-    fn used_bytes(ctx: &Arc<CudaContext>) -> u64 {
+    pub(in super::super) fn used_bytes(ctx: &Arc<CudaContext>) -> u64 {
         if crate::device::is_amd() {
             let held = &crate::hip::card::HELD;
             return held.load(std::sync::atomic::Ordering::Relaxed) as u64;
@@ -944,7 +1053,8 @@ mod on_the_card {
     #[test]
     fn large_game_mode_matches_on_a_rotating_share_of_the_samples() {
         for (name, s) in fixtures().into_iter().chain(net3_fixtures()) {
-            if s.n > 2 {
+            // (the exact table's pots read no samples)
+            if s.nodes.iter().any(|nd| coupled_terminal(&s, nd)) {
                 steps_match(name, s, true, |_| {});
             }
         }

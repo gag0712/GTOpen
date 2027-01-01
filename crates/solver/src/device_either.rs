@@ -1,7 +1,10 @@
 //! device.rs for a program with both makes built in: every type is one of the
 //! two, every call goes to the same call of the one it is.
 
-use std::{fmt, sync::OnceLock};
+use std::{
+    fmt,
+    sync::{Arc, OnceLock},
+};
 
 /// Whether this computer has an NVIDIA card: asked once, and of the driver
 /// only, so a card that is busy or full for a moment still counts.
@@ -16,6 +19,26 @@ pub fn nvidia() -> bool {
         })
         .unwrap_or(false)
     })
+}
+
+/// See `device::cuda`.
+#[allow(clippy::type_complexity)]
+pub(crate) fn cuda(
+    context: &Arc<driver::CudaContext>,
+    stream: &Arc<driver::CudaStream>,
+) -> Result<
+    (
+        Arc<cudarc::driver::CudaContext>,
+        Arc<cudarc::driver::CudaStream>,
+    ),
+    String,
+> {
+    match (&**context, &**stream) {
+        (driver::CudaContext::Nvidia(c), driver::CudaStream::Nvidia(s)) => {
+            Ok((c.clone(), s.clone()))
+        }
+        _ => Err(super::NVIDIA_ONLY.into()),
+    }
 }
 
 macro_rules! either_error {
@@ -59,20 +82,14 @@ pub mod nvrtc {
         Amd(amd::Ptx),
     }
 
-    either_error!(
-        CompileError,
-        crate::gpu::programs::CompileError,
-        amd::CompileError
-    );
+    either_error!(CompileError, nv::CompileError, amd::CompileError);
 
     pub fn compile_ptx_with_opts<S: AsRef<str>>(
         source: S,
         options: CompileOptions,
     ) -> Result<Ptx, CompileError> {
         Ok(if nvidia() {
-            Ptx::Nvidia(crate::gpu::programs::compile_ptx_with_opts(
-                source, options,
-            )?)
+            Ptx::Nvidia(nv::compile_ptx_with_opts(source, options)?)
         } else {
             Ptx::Amd(amd::compile_ptx_with_opts(source, Default::default())?)
         })
@@ -278,6 +295,29 @@ pub mod driver {
                 Self::Nvidia(s) => CudaViewMut::Nvidia(s.slice_mut(bounds)),
                 Self::Amd(s) => CudaViewMut::Amd(s.slice_mut(bounds)),
             }
+        }
+    }
+
+    impl<'a, T> CudaView<'a, T> {
+        /// # Safety
+        /// As cudarc's: the bytes are values of the new type.
+        pub unsafe fn transmute<S>(&self, len: usize) -> Option<CudaView<'a, S>> {
+            // SAFETY: the caller's word, for both.
+            Some(match self {
+                Self::Nvidia(v) => CudaView::Nvidia(unsafe { v.transmute(len) }?),
+                Self::Amd(v) => CudaView::Amd(unsafe { v.transmute(len) }?),
+            })
+        }
+    }
+    impl<T> CudaViewMut<'_, T> {
+        /// # Safety
+        /// As [`CudaView::transmute`].
+        pub unsafe fn transmute_mut<S>(&mut self, len: usize) -> Option<CudaViewMut<'_, S>> {
+            // SAFETY: the caller's word, for both.
+            Some(match self {
+                Self::Nvidia(v) => CudaViewMut::Nvidia(unsafe { v.transmute_mut(len) }?),
+                Self::Amd(v) => CudaViewMut::Amd(unsafe { v.transmute_mut(len) }?),
+            })
         }
     }
 

@@ -70,7 +70,7 @@ fn main() {
         .find(|a| a[0] == "--iterations")
         .map(|a| a[1].parse::<u32>().unwrap())
         .unwrap_or(3);
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     {
         let mut gpu = solver::preflop::gpu::PreflopGpu::new(&solver, 14000).unwrap();
         for i in 0..iterations {
@@ -102,7 +102,7 @@ fn main() {
         )
         .unwrap();
     }
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(feature = "card"))]
     {
         let _ = (&mut solver, iterations);
         panic!("--solve requires --features gpu");

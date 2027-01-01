@@ -26,16 +26,14 @@ What is shared is the user's OWN SOLVE as it finished, with its bet sizes
 everything if they select to share their solves", and a pool with varying
 bet sizes is worth having beside the pool's one menu). `offer_solved` takes
 a finished solver from three hooks: a postflop solve that ends "done" on a
-flop, each flop a plain report solved (`solve_board`, never a sweep or one
-with a villain), and each flop My Hands solved (`run_job`, before the walk).
+flop, each flop a plain report solved (`board_read`, never a sweep or one
+with a villain), and each flop My Hands solved (`read_two`, before the walk).
 `own_example` keeps it only when it is a plain solve (no locks, profile
-locks, trust dial, fits or ICM), its sizes are kinds the pool's check knows
-(`OwnTree::check`; no geometric `e`, no `a300`), it is accurate to 1% of the pot
+locks, trust dial, fits, ICM or side game), accurate to 1% of the pot
 (`OWN_MAX_EXPLOIT`), and its ranges are a kept Lab situation's: the server
 keeps what `/api/preflop/export` handed out while the switch is on
 (`note_export`, `PreflopSolver::share_situation`: a plain Lab solve only, 50
-rounds or more; `is_plain_solve`: no lock, and none taken off since it was last
-solved) and matches class weights, pot and stack
+rounds or more) and matches class weights, pot and stack
 (`Situation::matches`), so typed, pasted or edited ranges and the charts
 never match, which is how the dataset's promise (no outside ranges) holds.
 My Hands names its Lab export in `job.lab` (set by CHECK; `nameLab` in
@@ -56,10 +54,13 @@ pool's menu (`offer`, `offer_hand` on a new random flop, `pool_solve`) by
 the worker, only while nothing else wants the solver (`busy`), eight quiet
 seconds after it; every job entry point calls `share.stand_down()`, which
 ends such a solve at once. A new kind of job must call it too and be added
-to `busy`, and calls it with NO lock held that `busy` takes (status, report,
-preflop, hands): the worker asks `busy` before it lets go, so each would wait
-for the other. With a GPU build it uses the GPU only (takes `gpu_turn`), without
-one only small trees. Unticked, whatever waited is forgotten (`drop_queue`).
+to `busy`, and calls it as the first line of its own thread, with NO lock held
+that `busy` takes (status, report, preflop, hands, the bet sizes tried in
+Browse): the pool's solve asks `busy` before it lets go, so each would wait for
+the other, and the page for both. What the page solves by itself in Browse
+(`by_itself`, a moment) leaves it alone. With an NVIDIA or AMD card
+that answers it uses the card only (takes `gpu_turn`); anywhere else, on a Mac too,
+only small trees on the processor. Unticked, whatever waited is forgotten (`drop_queue`).
 Hooks write small files into `saves/share/inbox/` (`.ex` a finished example,
 `.json` flops for the pool solve); the one program holding `worker.lock`
 takes them in (each solve once, `seen.txt`), seals files of up to 200

@@ -79,6 +79,7 @@ impl Run {
     }
 
     /// The same for a game in the Preflop Lab.
+    #[cfg(test)]
     pub(crate) fn preflop(self) -> Run {
         Run {
             preflop: true,
@@ -95,6 +96,7 @@ impl Run {
     /// the processor goes on, or the card works another way, or a check of the
     /// solve before it is still on show. The rounds it may take count from round
     /// `start`.
+    #[cfg(test)]
     pub(crate) fn new_pace(&mut self, start: u32) {
         self.since = Some(Instant::now());
         self.start = Some(start);

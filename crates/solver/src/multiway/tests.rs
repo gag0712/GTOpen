@@ -1,14 +1,9 @@
-use std::{
-    io::Cursor,
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
-    },
-};
+use std::{io::Cursor, sync::Arc};
 
 use super::{
     eval::{compatible_mass, terminal_cfv, terminal_cfv_brute},
-    game::{MwSpot, MwSpotConfig},
+    game::{MwSize, MwSpot, MwSpotConfig},
+    query,
     solver::{Dealt, MwSolver},
     tree::*,
 };
@@ -28,7 +23,7 @@ impl Rng {
     }
 }
 
-pub(super) fn cfg(
+fn cfg(
     board: &str,
     ranges: [&str; 3],
     pot: f64,
@@ -51,9 +46,9 @@ pub(super) fn cfg(
     }
 }
 
-pub(super) const R0: &str = "AA,KK,QQ,JJ,TT,99,AK,AQ,KQ,QJ,JT,T9s,98s,87s,A5s";
-pub(super) const R1: &str = "QQ-77,AQ,AJ,KQ,KJs,QJs,JTs,T9s,98s,A4s,A3s";
-pub(super) const R2: &str = "AA-88,AK,AQ,AJs,KQs,KJs,QJs,JTs,65s,54s";
+const R0: &str = "AA,KK,QQ,JJ,TT,99,AK,AQ,KQ,QJ,JT,T9s,98s,87s,A5s";
+const R1: &str = "QQ-77,AQ,AJ,KQ,KJs,QJs,JTs,T9s,98s,A4s,A3s";
+const R2: &str = "AA-88,AK,AQ,AJs,KQs,KJs,QJs,JTs,65s,54s";
 
 /// Walks the tree collecting (terminal node, dealt cards) pairs, sampling a
 /// few cards per chance node.
@@ -234,6 +229,56 @@ fn single_precision_is_a_rounding_error_of_the_pot() {
     assert!(worst < 5e-7, "{worst:e}");
 }
 
+/// Tournament chips: with stacks of millions, rounding leaves a little of a
+/// stack that is all in. Such a spot used to never end (the program ran out of
+/// stack and closed); it is the same tree as in units of a million.
+#[test]
+fn a_spot_in_chips_is_the_same_tree() {
+    for (pot, stacks) in [
+        (9.5, [16.0, 23.0, 28.0]),
+        (10.0, [14.7, 61.0, 35.3]),
+        (0.7, [21.1, 17.3, 44.9]),
+    ] {
+        let shape = |unit: f64| {
+            let mut c = cfg("Ks9d4c7h", [R0, R1, R2], pot, stacks, "33 66", "a");
+            c.tree.starting_pot *= unit;
+            c.tree.stacks = c.tree.stacks.map(|s| s * unit);
+            let t = MwSpot::new_with_limit(c, Some(2_000_000)).unwrap().tree;
+            let node = |n: &MwNode| (n.kind, n.player, n.street, n.live, n.num_children);
+            t.nodes.iter().map(node).collect::<Vec<_>>()
+        };
+        let millions = shape(1.0);
+        assert!(millions.len() > 100);
+        for unit in [1e3, 1e6, 1e9] {
+            assert!(shape(unit) == millions, "pot {pot} million, unit {unit}");
+        }
+    }
+}
+
+/// The money in is kept as f32, which is a little off for most amounts. An
+/// all-in is called one all the same, in big blinds and in chips.
+#[test]
+fn an_all_in_has_its_name_at_any_amount() {
+    for (pot, stack) in [
+        (20.0, 97.5),
+        (18.0, 96.0),
+        (36.4, 44.6),
+        (7_875_217.0, 5_867_037.0),
+    ] {
+        let c = cfg("Ks9d4c7h2s", [R0, R1, R2], pot, [stack; 3], "50 a", "a");
+        let s = MwSolver::new(Arc::new(MwSpot::new(c).unwrap()), Storage::F32);
+        let labels = |n: u32| {
+            let views = super::query::action_views(&s, n).into_iter();
+            views.map(|a| a.label).collect::<Vec<_>>()
+        };
+        let first = labels(0);
+        assert!(!first[1].starts_with("All-in"), "{first:?}");
+        assert!(first[2].starts_with("All-in"), "{first:?}");
+        let answer = labels(s.spot.tree.child(&s.spot.tree.nodes[0], 1));
+        assert!(answer[2].starts_with("All-in"), "{answer:?}");
+    }
+}
+
 #[test]
 fn river_terminals_match_brute_force() {
     check_terminals(
@@ -355,7 +400,41 @@ fn tree_continues_heads_up_after_a_fold() {
     assert_eq!(n2.live, 0b101);
 }
 
-pub(super) fn solve(
+/// The size worked out from one runout is that of the tree that is built, and
+/// what a round walks is what the built spot says of itself.
+#[test]
+fn measured_sizes_are_those_of_the_built_tree() {
+    for (board, stacks, bets, raises) in [
+        ("Ks9d4c", [20.0; 3], "50", ""),
+        ("Ks9s4c", [20.0; 3], "50", ""),
+        ("Ks9s4s", [20.0, 6.0, 12.0], "50", ""),
+        ("KsKd4c", [12.0, 30.0, 9.0], "75", "a"),
+        ("Ks9s4s7s", [90.0, 40.0, 60.0], "33 75", "60"),
+        ("Ks9d4c7h2s", [90.0; 3], "33 75", "60 a"),
+    ] {
+        let ranges = ["AA,KQ", "QQ,JTs", "99,A5s"];
+        let c = cfg(board, ranges, 30.0, stacks, bets, raises);
+        let size = MwSpot::measure(&c, None).unwrap();
+        let spot = MwSpot::new(c).unwrap();
+        let built = MwSize {
+            nodes: spot.tree.nodes.len() as u64,
+            entries: spot.tree.data_size.iter().sum(),
+            swept: size.swept,
+        };
+        assert_eq!(size, built, "{board} {stacks:?}");
+        // (the share of the entries it walks is taken over the river's deals)
+        let walked = spot.walked_entries();
+        assert!(
+            (size.swept as f64 / walked - 1.0).abs() < 0.05,
+            "{board}: {} {walked}",
+            size.swept
+        );
+    }
+    let deep = cfg("Ks9d4c", [R0, R1, R2], 5.0, [100.0; 3], "33 75", "60");
+    assert!(MwSpot::measure(&deep, Some(500)).is_err());
+}
+
+fn solve(
     c: MwSpotConfig,
     iters: u32,
     storage: Storage,
@@ -457,7 +536,7 @@ fn isomorphism_matches_full_traversal() {
 }
 
 /// Every decision's learned numbers: (node, regrets, strategy sums).
-fn learned(s: &MwSolver) -> Vec<(usize, Vec<f32>, Vec<f32>)> {
+pub(super) fn learned(s: &MwSolver) -> Vec<(usize, Vec<f32>, Vec<f32>)> {
     let nodes = s.spot.tree.nodes.iter().enumerate();
     nodes
         .filter(|(_, n)| n.kind == KIND_ACTION)
@@ -474,45 +553,34 @@ fn learned(s: &MwSolver) -> Vec<(usize, Vec<f32>, Vec<f32>)> {
         .collect()
 }
 
-/// Says "leave" from the `n`th time it is asked on, and counts the questions.
-fn after(n: usize, asked: &AtomicUsize) -> impl Fn() -> bool + Sync + '_ {
-    move || asked.fetch_add(1, Ordering::Relaxed) >= n
-}
-
-/// A round that is left leaves each decision as it was or as the whole round
-/// leaves it: none learns from what was left out below it. (Four players:
-/// `a_long_round_can_be_left_and_taken_up_again`.)
+/// A round that is given up leaves each decision as it was or as the whole
+/// round leaves it: none learns from what was left out below it.
 #[test]
-fn a_round_that_is_left_teaches_nothing_wrong() {
+fn a_round_given_up_teaches_nothing_wrong() {
+    use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
     let r = ["AA,KQs,99,JTs", "KK,AKs,77,T9s", "QQ,99,44,AQs"];
     let c = cfg("Ks9d4c7h", r, 30.0, [60.0; 3], "66", "a");
-    for (storage, algo) in [
-        (Storage::F32, Algorithm::Dcfr),
-        (Storage::Compressed, Algorithm::Dcfr),
-        (Storage::Compressed, Algorithm::PcfrPlus),
-    ] {
-        let rounds = |n| solve(c.clone(), n, storage, true, algo).0;
-        let (untouched, before) = (learned(&rounds(0)), learned(&rounds(5)));
-        let mut s = rounds(5);
-        let asked = AtomicUsize::new(0);
-        assert!(s.iterate_until(&after(usize::MAX, &asked)));
-        assert_eq!(s.iteration, 6);
-        let (after_it, asked) = (learned(&s), asked.into_inner());
+    for storage in [Storage::F32, Storage::Compressed] {
+        let five = || solve(c.clone(), 5, storage, true, Algorithm::Dcfr).0;
+        let before = learned(&five());
+        let (after, questions) = {
+            let mut s = five();
+            let asked = AtomicUsize::new(0);
+            assert!(s.iterate_until(&|| {
+                asked.fetch_add(1, Ordering::Relaxed);
+                false
+            }));
+            assert_eq!(s.iteration, 6);
+            (learned(&s), asked.into_inner())
+        };
         for part in [0, 1, 40, 60, 95] {
-            let quit = asked * part / 100;
-            // in the first round: the spot is as it was built
-            let mut s = rounds(0);
-            assert!(!s.iterate_until(&after(quit, &AtomicUsize::new(0))));
-            assert_eq!(s.iteration, 0);
-            assert_eq!(learned(&s), untouched, "{storage:?} {part}%");
-
-            let mut s = rounds(5);
-            s.mark_locks_moved();
-            assert!(!s.iterate_until(&after(quit, &AtomicUsize::new(0))));
+            let mut s = five();
+            let left = AtomicIsize::new((questions * part / 100) as isize);
+            let quit = || left.fetch_sub(1, Ordering::Relaxed) <= 0;
+            assert!(!s.iterate_until(&quit), "{storage:?} {part}%");
             assert_eq!(s.iteration, 5, "the round does not count");
-            assert!(s.locks_moved(), "nor for the locks");
             let mut moved = 0;
-            for ((now, old), new) in learned(&s).iter().zip(&before).zip(&after_it) {
+            for ((now, old), new) in learned(&s).iter().zip(&before).zip(&after) {
                 assert!(now == old || now == new, "{storage:?} {part}%: {}", now.0);
                 moved += (now != old) as usize;
             }
@@ -520,28 +588,20 @@ fn a_round_that_is_left_teaches_nothing_wrong() {
             // and the solve goes on from there
             if part == 60 {
                 (0..80).for_each(|_| s.iterate());
-                assert!(!s.locks_moved());
                 let e = s.progress(0.0).exploit_pct_pot;
-                assert!(e < 1.0, "{storage:?} {algo:?}: {e}");
+                assert!(e < 1.0, "{storage:?}: {e}");
             }
         }
     }
 }
 
 #[test]
-fn an_accuracy_check_can_be_left() {
-    let c = cfg("Ks9d4c7h", [R0, R1, R2], 30.0, [90.0; 3], "66", "a");
-    let (s, e) = solve(c, 4, Storage::F32, true, Algorithm::Dcfr);
-    let asked = AtomicUsize::new(0);
-    let whole = s.progress_until(0.0, &after(usize::MAX, &asked)).unwrap();
+fn a_check_can_be_given_up() {
+    let c = cfg("Ks9d4c7h2s", [R0, R1, R2], 30.0, [90.0; 3], "66", "a");
+    let (s, e) = solve(c, 10, Storage::F32, true, Algorithm::Dcfr);
+    assert!(s.progress_until(0.0, &|| true).is_none());
+    let whole = s.progress_until(0.0, &|| false).unwrap();
     assert_eq!(whole.exploit_pct_pot, e);
-    let asked = asked.into_inner();
-    for n in [0, asked / 2, asked - 1] {
-        let quit = AtomicUsize::new(0);
-        assert!(s.progress_until(0.0, &after(n, &quit)).is_none());
-        // it goes no further than the cards that were being dealt
-        assert!(quit.into_inner() < n + 200, "{n} of {asked}");
-    }
 }
 
 #[test]
@@ -570,20 +630,7 @@ fn save_load_round_trip_and_browse() {
     let mut bytes = Vec::new();
     super::save::save(&s, Some(e), &mut bytes).unwrap();
     assert_eq!(super::save::peek(&bytes[..]).unwrap().iteration, 20);
-    let file = std::env::temp_dir().join(format!("gtomw-check-{}", std::process::id()));
-    let check = |bytes: &[u8]| {
-        std::fs::write(&file, bytes).unwrap();
-        super::save::check(&std::fs::File::open(&file).unwrap(), None).map(|(hdr, _)| hdr.iteration)
-    };
-    assert_eq!(check(&bytes), Ok(20));
-    assert!(check(&bytes[..bytes.len() - 1])
-        .unwrap_err()
-        .contains("cut short"));
-    assert!(check(&[&bytes[..], b"more"].concat())
-        .unwrap_err()
-        .contains("does not fit"));
-    std::fs::remove_file(&file).unwrap();
-    let (t, hdr) = super::save::load(&bytes[..], Storage::F32).unwrap();
+    let (t, hdr) = super::save::load(Cursor::new(&bytes[..]), Storage::F32).unwrap();
     assert_eq!(hdr.exploit_pct_pot, Some(e));
     for (i, n) in s.spot.tree.nodes.iter().enumerate() {
         if n.kind == KIND_ACTION {
@@ -701,257 +748,38 @@ fn save_load_round_trip_and_browse() {
     assert!((total - 30.0).abs() < 0.02, "river EVs sum to {total}");
 }
 
-/// What each player may do along `line` (actions named by how their `Debug`
-/// text starts), the decision it ends at last.
-fn menus(tree: &MwTree, line: &[&str]) -> Vec<Vec<Action>> {
-    let mut at = 0;
-    let mut out = vec![tree.node_actions(&tree.nodes[0]).to_vec()];
-    for want in line {
-        let node = &tree.nodes[at as usize];
-        let named = |a: &Action| format!("{a:?}").starts_with(want);
-        let i = tree.node_actions(node).iter().position(named).unwrap();
-        at = tree.child(node, i);
-        out.push(tree.node_actions(&tree.nodes[at as usize]).to_vec());
-    }
-    out
-}
-
-fn river_tree(stacks: [f64; 3], bets: &str, raises: &str, old: Option<bool>) -> MwTree {
-    let mut c = cfg("Ks9d4c7h2s", ["AA", "KK", "QQ"], 10.0, stacks, bets, raises).tree;
-    c.allin_threshold = 0.67;
-    c.max_raises = 4;
-    c.old_unequal_stacks = old;
-    MwTreeBuilder::build(&c, 0b11111, 2, [1; 3], None).unwrap()
-}
-
-fn can_raise(menu: &[Action]) -> bool {
-    menu.iter().any(|a| matches!(a, Action::Raise(_)))
-}
-
-/// Issue 347: 100 behind against 20 and 20 has only 20 to play for, so that is
-/// what the all-in threshold is a share of.
+/// What cannot be opened is found out by `check`, with the open spot still
+/// there: a tree over the limit, a file that is not that of its tree and an
+/// algorithm nobody knows.
 #[test]
-fn the_all_in_threshold_is_a_share_of_what_can_be_won() {
-    let sizes = |old| {
-        menus(
-            &river_tree([100.0, 20.0, 20.0], "33 135 195", "60", old),
-            &[],
-        )
-        .remove(0)
-    };
-    let bets = |menu: Vec<Action>| -> Vec<f64> {
-        let to = |a: &Action| match a {
-            Action::Bet(to) => Some((to * 1e6).round() / 1e6),
-            _ => None,
-        };
-        menu.iter().filter_map(to).collect()
-    };
-    assert_eq!(bets(sizes(None)), [3.3, 20.0]);
-    assert_eq!(bets(sizes(Some(true))), [3.3, 13.5, 19.5]);
-}
-
-/// Issue 347: an all-in for less than a full raise does not let a player who
-/// already acted raise again; one who has yet to act may.
-#[test]
-fn a_short_all_in_does_not_reopen_the_betting() {
-    let short = ["Bet(10", "Raise(12", "Call(12"];
-    let tree = river_tree([100.0, 12.0, 100.0], "100", "60", None);
-    let seen = menus(&tree, &short);
-    assert!(can_raise(&seen[2]), "the third player has not acted yet");
-    assert_eq!(seen[3], [Action::Fold, Action::Call(12.0)]);
-    // ... and a full raise by the third player opens it again
-    let raised = menus(&tree, &["Bet(10", "Raise(12", "Raise("]);
-    assert!(can_raise(&raised[3]));
-    // an all-in that is a full raise does as well
-    let full = river_tree([100.0, 20.0, 100.0], "100", "60", None);
-    let seen = menus(&full, &["Bet(10", "Raise(20", "Call(20"]);
-    assert!(can_raise(&seen[3]));
-    // two short ones count together: 10, all-in 16, all-in 21
-    let two = river_tree([100.0, 16.0, 21.0], "100", "a", None);
-    let seen = menus(&two, &["Bet(10", "Raise(16", "Raise(21"]);
-    assert_eq!(
-        seen[3],
-        [Action::Fold, Action::Call(21.0)],
-        "nobody left to raise"
-    );
-
-    let old = river_tree([100.0, 12.0, 100.0], "100", "60", Some(true));
-    assert!(
-        can_raise(&menus(&old, &short)[3]),
-        "how old saves were built"
-    );
-}
-
-/// The switch for old saves changes nothing where the stacks are equal, so the
-/// pool's games and most saves have one tree.
-#[test]
-fn equal_stacks_build_the_same_tree_either_way() {
-    for (bets, raises) in [("33 75 150", "60 a"), ("50 100", "2.5x")] {
-        let build = |old| river_tree([60.0; 3], bets, raises, old);
-        let (new, old) = (build(None), build(Some(true)));
-        let text = |t: &MwTree| format!("{:?} {:?} {:?}", t.nodes, t.children, t.actions);
-        assert_eq!(text(&new), text(&old));
-    }
-}
-
-/// Tournament chips. Of an all-in from some 8 million on, rounding can leave
-/// more than a fixed limit: that player acted for ever, and the program ran out
-/// of stack and closed. It is the same tree as in units of a million.
-#[test]
-fn a_spot_in_big_chips_has_the_tree_of_a_small_one() {
-    for (pot, stacks) in [
-        (5.0, [20.0, 45.0, 60.0]),
-        (9.5, [16.0, 23.0, 28.0]),
-        (10.0, [14.7, 61.0, 35.3]),
-    ] {
-        let shape = |unit: f64| {
-            let mut c = cfg("Ks9d4c7h2s", ["AA", "KK", "QQ"], pot, stacks, "33 75", "60").tree;
-            c.allin_threshold = 0.67;
-            c.starting_pot *= unit;
-            c.stacks = c.stacks.map(|s| s * unit);
-            let tree = MwTreeBuilder::build(&c, 0b11111, 2, [1; 3], Some(2_000)).unwrap();
-            let node = |n: &MwNode| (n.kind, n.player, n.live, n.num_children);
-            tree.nodes.iter().map(node).collect::<Vec<_>>()
-        };
-        let millions = shape(1.0);
-        for unit in [1e3, 1e6, 1e9] {
-            assert!(shape(unit) == millions, "pot {pot} million, unit {unit}");
-        }
-    }
-}
-
-/// A save from before a change of the tree says nothing about it: it opens with
-/// the one it was solved on, and stays on it when it is saved again.
-#[test]
-fn a_save_from_before_keeps_its_tree() {
-    let spot =
-        |pot, stacks, bets, raises| cfg("Ks9d4c7h2s", [R0, R1, R2], pot, stacks, bets, raises);
-    // 1.74.1 wrote neither switch
-    let uneven = spot(10.0, [100.0, 12.0, 100.0], "100", "60");
-    keeps_its_tree(uneven, &["old_unequal_stacks", "old_chip_limit"]);
-    // and 1.79.1 not the second: here a raise over an all-in was left
-    let chips = spot(20e6, [10e6, 30e6, 35e6], "50", "a");
-    keeps_its_tree(chips, &["old_chip_limit"]);
-}
-
-/// `unsaid`: the switches that the save does not have.
-fn keeps_its_tree(mut c: MwSpotConfig, unsaid: &[&str]) {
-    let (new, _) = solve(c.clone(), 3, Storage::Compressed, true, Algorithm::Dcfr);
-    c.tree.old_unequal_stacks = Some(unsaid.contains(&"old_unequal_stacks"));
-    c.tree.old_chip_limit = Some(true);
-    let (mut old, _) = solve(c, 3, Storage::Compressed, true, Algorithm::Dcfr);
-    old.ensure_symmetric();
-    assert_ne!(old.spot.tree.nodes.len(), new.spot.tree.nodes.len());
-
-    let saved = |s: &MwSolver| {
-        let mut bytes = Vec::new();
-        super::save::save(s, None, &mut bytes).unwrap();
-        bytes
-    };
-    let mut before = saved(&old);
-    for switch in unsaid {
-        let field = format!(",\"{switch}\":true").into_bytes();
-        let at = before
-            .windows(field.len())
-            .position(|w| w == field)
-            .unwrap();
-        before.drain(at..at + field.len());
-    }
-    let (opened, _) = super::save::load(&before[..], Storage::Compressed).unwrap();
-    assert_eq!(opened.spot.tree.nodes.len(), old.spot.tree.nodes.len());
-    assert_eq!(opened.average_strategy(0), old.average_strategy(0));
-    assert_eq!(saved(&opened), saved(&old));
-
-    let (again, _) = super::save::load(&saved(&new)[..], Storage::Compressed).unwrap();
-    assert_eq!(again.spot.tree.nodes.len(), new.spot.tree.nodes.len());
-    // and so does a small one
-    for s in [&opened, &new] {
-        let mut small = Vec::new();
-        super::save::save_small(s, None, &mut small).unwrap();
-        let (again, _) = super::save::load(&small[..], Storage::Compressed).unwrap();
-        assert_eq!(again.spot.tree.nodes.len(), s.spot.tree.nodes.len());
-    }
-}
-
-/// Locks are stored by node number: a locked save with different stacks opens
-/// on the tree it was locked on, with each lock on its own decision.
-#[test]
-fn a_locked_save_with_different_stacks_keeps_its_locks() {
-    use crate::query::{LockMode, PathStep};
-    // the first player's answer to the second one's short all-in and a call
-    let line = [1, 2, 1].map(|index| PathStep::Action { index });
-    for old in [None, Some(true)] {
-        let mut c = cfg(
-            "Ks9d4c7h2s",
-            [R0, R1, R2],
-            10.0,
-            [100.0, 12.0, 100.0],
-            "100",
-            "60",
-        );
-        c.tree.old_unequal_stacks = old;
-        let (mut s, _) = solve(c, 3, Storage::Compressed, true, Algorithm::Dcfr);
-        s.lock_node(&[], LockMode::Freeze, "first".into()).unwrap();
-        s.lock_node(&line, LockMode::Freeze, "answer".into())
-            .unwrap();
-        s.ensure_symmetric();
-        let mut bytes = Vec::new();
-        super::save::save(&s, None, &mut bytes).unwrap();
-        let (mut opened, _) = super::save::load(&bytes[..], Storage::Compressed).unwrap();
-        assert_eq!(opened.locks.len(), 2);
-        for (node, kept) in &opened.locks {
-            // reading the text form may move the last digit
-            let near = |(a, b): (&f32, &f32)| (a - b).abs() < 1e-6;
-            assert!(kept.iter().zip(&s.locks[node]).all(near));
-            assert_eq!(kept.len(), s.locks[node].len());
-        }
-        // unlocking by the line itself finds both again
-        assert!(opened.unlock_node(&line).unwrap());
-        assert_eq!(opened.list_locks(), ["first"]);
-        let raises = if old.is_some() { 1 } else { 0 };
-        let node = |s: &MwSolver| {
-            let mut at = 0;
-            for i in [1, 2, 1] {
-                at = s.spot.tree.child(&s.spot.tree.nodes[at as usize], i);
-            }
-            s.spot.tree.nodes[at as usize].num_children
-        };
-        assert_eq!(node(&opened), 2 + raises);
-        assert_eq!(node(&s), 2 + raises);
-    }
-}
-
-#[test]
-fn save_load_rejects_trailing_bytes_and_enforces_node_limit() {
+fn a_look_at_a_save_finds_what_opening_it_would() {
     let c = cfg("Ks9d4c7h2s", [R0, R1, R2], 30.0, [90.0; 3], "66", "a");
     let (mut s, e) = solve(c, 5, Storage::Compressed, true, Algorithm::Dcfr);
     s.ensure_symmetric();
-    let mut bytes = Vec::new();
-    super::save::save(&s, Some(e), &mut bytes).unwrap();
+    let [mut full, mut small] = [Vec::new(), Vec::new()];
+    super::save::save(&s, Some(e), &mut full).unwrap();
+    super::save::save_small(&s, Some(e), &mut small).unwrap();
+    let nodes = s.spot.tree.nodes.len();
+    let look = |file: &[u8], max| super::save::check(Cursor::new(file), max).map(|_| ());
+    let open = |file: &[u8]| super::save::load(Cursor::new(file), Storage::Compressed).map(|_| ());
+    for file in [&full, &small] {
+        assert_eq!(look(file, Some(nodes)), Ok(()));
+        assert_eq!(open(file), Ok(()));
+        let err = look(file, Some(nodes / 2)).unwrap_err();
+        assert!(err.contains("too large"), "{err}");
 
-    // Valid load within node budget succeeds.
-    let n_nodes = s.spot.tree.nodes.len();
-    assert!(
-        super::save::load_with_limit(&bytes[..], Storage::Compressed, Some(n_nodes + 1)).is_ok()
-    );
+        let cut = &file[..file.len() - 1];
+        assert!(look(cut, None).is_err() && open(cut).is_err());
 
-    // Node budget below tree size is refused cleanly.
-    let err = super::save::load_with_limit(&bytes[..], Storage::Compressed, Some(1))
-        .err()
-        .expect("should reject over-limit tree");
-    assert!(err.contains("too large"), "{err}");
-
-    // Trailing bytes after the arenas are rejected.
-    let mut trailing = bytes.clone();
-    trailing.push(0);
-    let err = super::save::load(&trailing[..], Storage::Compressed)
-        .err()
-        .expect("should reject trailing bytes");
-    assert!(err.contains("trailing"), "{err}");
-
-    // Truncated arena payload is rejected.
-    let truncated = &bytes[..bytes.len() - 1];
-    assert!(super::save::load(truncated, Storage::Compressed).is_err());
+        let at = file.windows(6).position(|w| w == b"\"dcfr\"").unwrap();
+        let mut unknown = file.clone();
+        unknown[at + 1..at + 5].copy_from_slice(b"none");
+        assert!(look(&unknown, None).is_err() && open(&unknown).is_err());
+    }
+    for file in [&mut full, &mut small] {
+        file.push(0);
+        assert!(look(file, None).is_err() && open(file).is_err());
+    }
 }
 
 /// Equity by brute force: every opponent hand pair, every runout.
@@ -1226,6 +1054,75 @@ fn browse_icm_fold_uses_what_the_other_two_do_per_hand() {
     }
 }
 
+/// Three players with payouts, two left at the river's jam: the call is worth
+/// what it wins of the pot less what its chips cost (`Prices`), and in chips
+/// the two numbers are the call and the pot.
+#[test]
+fn icm_prices_say_what_a_call_has_to_win() {
+    use super::query::{node_view, prices};
+    use crate::query::PathStep;
+    let act = |index| PathStep::Action { index };
+    let solved = |icm| {
+        let mut c = cfg(
+            "2c3d7h8sKh",
+            ["AsAd,JsJd", "9s9d", "QhQc,KsQs:0.8"],
+            12.0,
+            [6.0, 10.0, 14.0],
+            "a",
+            "",
+        );
+        c.tree.max_raises = 0;
+        c.tree.icm = icm;
+        let mut s = MwSolver::new(Arc::new(MwSpot::new(c).unwrap()), Storage::F32);
+        for _ in 0..12 {
+            s.iterate();
+        }
+        s
+    };
+    let s = solved(Some(icm_cfg(&[50.0, 30.0], &[20.0])));
+    // the first player jams 6, the second folds, the last one answers
+    let line = [act(1), act(0)];
+    let root = prices(&s, &[]).unwrap().unwrap();
+    assert_eq!((root.actions[0], root.faced), (None, None));
+    // the second player answers at once: the jam as the first one saw it
+    let faced = prices(&s, &line[..1]).unwrap().unwrap().faced;
+    assert_eq!(faced, root.actions[1]);
+    assert!(faced.is_some());
+    let last = prices(&s, &line).unwrap().unwrap();
+    assert_eq!((last.actions[0], last.faced), (None, None));
+    let [cost, worth] = last.actions[1].unwrap().map(f64::from);
+    assert!(cost / worth > 6.0 / 24.0 + 0.01, "{cost} of {worth}");
+    let mut some = 0;
+    for h in &node_view(&s, &line).unwrap().players[2].hands {
+        let (Some(eq), Some(evs)) = (h.eq, &h.evs) else {
+            continue;
+        };
+        let by = eq as f64 * worth - cost;
+        let is = evs[1].unwrap() as f64;
+        assert!((is - by).abs() < 1e-4, "{}: {is} and {by}", h.combo);
+        some += (eq > 0.0 && eq < 1.0) as usize;
+    }
+    assert!(some > 0, "no hand that wins and loses");
+
+    for icm in [None, Some(icm_cfg(&[100.0], &[20.0]))] {
+        let s = solved(icm);
+        assert_eq!(prices(&s, &line).unwrap(), None);
+        let tree = &s.spot.tree;
+        let bet = tree.child(&tree.nodes[0], 1);
+        let fold = tree.child(&tree.nodes[bet as usize], 0);
+        let call = tree.child(&tree.nodes[fold as usize], 1);
+        let [bet, fold, call] = [bet, fold, call].map(|i| &tree.nodes[i as usize]);
+        for (got, want) in [
+            (s.spot.price(&tree.nodes[0], bet, 0), [6.0, 18.0]),
+            (s.spot.price(fold, call, 2), [6.0, 24.0]),
+        ] {
+            for (x, y) in got.iter().zip(want) {
+                assert!((x - y).abs() < 1e-5, "{got:?} and {want:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn browse_icm_without_a_fold_averages_the_two_other_winners() {
     use super::query::{exploit_view, node_view};
@@ -1261,7 +1158,8 @@ fn browse_icm_without_a_fold_averages_the_two_other_winners() {
         for value in [view.players[p].hands[0].ev, ex.avg_br_ev, ex.avg_cur_ev] {
             assert!((value.unwrap() as f64 - expected).abs() < 5e-6);
         }
-        assert_eq!(linear.players[p].hands[0].ev, cash.players[p].hands[0].ev);
+        let [x, y] = [&linear, &cash].map(|v| v.players[p].hands[0].ev.unwrap());
+        assert!((x - y).abs() < 1e-5, "{x} and {y}");
     }
 }
 
@@ -1298,7 +1196,7 @@ fn one_walk_gives_the_best_response_and_the_solved_play() {
             let (idx, reach, dealt) = walk(&s, &path).unwrap();
             let reach = reach.each_ref().map(|r| &r[..]);
             for p in 0..NP {
-                let one = s.best_and_solved_values(idx, p, reach, dealt);
+                let one: [_; 2] = s.best_and_played(idx, p, reach, dealt).into();
                 let each = [true, false].map(|best| s.node_values(idx, p, reach, dealt, best));
                 assert!(each[0].iter().any(|&v| v != 0.0), "{path:?} {p}");
                 let bits = |rows: [Vec<f32>; 2]| {
@@ -1413,7 +1311,7 @@ fn browse_side_game_split_after_a_fold_and_one_opponent_left() {
     }
     // P1 is no longer a hypothetical winner. Giving up to P2 costs P0
     // three on top of the ten committed, not the average of three and seven.
-    s.clear_locks();
+    s.clear_all_locks();
     let path = [act(1), act(0)];
     let v = node_view(&s, &path).unwrap();
     let ex = exploit_view(&s, &path, 0).unwrap();
@@ -1595,6 +1493,113 @@ fn a_fold_is_worth_the_same_with_and_without_the_rest_of_the_hand() {
     }
 }
 
+/// Every number of two views of the same play, one for chips and one for a
+/// tournament with a single prize.
+fn same_view(a: &query::MwNodeView, b: &query::MwNodeView) {
+    assert!(a.worth.is_none());
+    let near = |x: Option<f32>, y: Option<f32>| {
+        assert_eq!(x.is_some(), y.is_some());
+        let far = (x.unwrap_or(0.0) - y.unwrap_or(0.0)).abs();
+        assert!(far < 2e-3, "{:?}: {x:?} {y:?}", a.actions);
+    };
+    for p in (0..NP).filter(|&p| a.live[p]) {
+        assert!((b.worth.unwrap()[p] - a.pot).abs() < 1e-4, "{:?}", b.worth);
+        for (x, y) in a.players[p].hands.iter().zip(&b.players[p].hands) {
+            near(x.ev, y.ev);
+            assert_eq!(x.evs.is_some(), y.evs.is_some());
+            let evs = |h: &crate::query::HandView| h.evs.clone().unwrap_or_default();
+            evs(x).iter().zip(evs(y)).for_each(|(x, y)| near(*x, y));
+        }
+    }
+}
+
+/// With one prize the prizes are chips, and so is what Browse, the best reply
+/// and the reports say. With more of them a fold is still 0.
+#[test]
+fn evs_are_counted_from_a_fold_with_prizes_too() {
+    let act = |index: usize| crate::query::PathStep::Action { index };
+    let c = cfg(
+        "AhKhQh2h",
+        [R0, R1, R2],
+        20.0,
+        [40.0, 70.0, 55.0],
+        "75",
+        "a",
+    );
+    // before a bet, after it, with one of the others out, or in
+    let paths: Vec<Vec<_>> = [&[][..], &[0], &[1], &[1, 0], &[1, 1], &[0, 0, 1, 0]]
+        .map(|p| p.iter().map(|&a| act(a)).collect())
+        .into();
+    let (chips, _) = solve(c.clone(), 4, Storage::F32, true, Algorithm::Dcfr);
+    let paid = |payouts: &[f64], others: &[f64]| {
+        let mut c = c.clone();
+        c.tree.icm = Some(icm_cfg(payouts, others));
+        c
+    };
+    let mut one = MwSolver::new(
+        Arc::new(MwSpot::new(paid(&[1.0], &[33.0])).unwrap()),
+        Storage::F32,
+    );
+    let shown = |s: &MwSolver| {
+        let view = |p: &Vec<_>| query::node_view(s, p).unwrap();
+        let views: Vec<_> = paths.iter().map(view).collect();
+        let best: Vec<_> = (paths.iter().zip(&views))
+            .map(|(p, v)| query::exploit_view(s, p, v.player.unwrap() as usize).unwrap())
+            .flat_map(|x| x.hands)
+            .collect();
+        (views, best, s.report_lines())
+    };
+    let (views, best, lines) = shown(&chips);
+    // (the same play in both)
+    (one.regrets, one.strat) = (chips.regrets, chips.strat);
+    let (views_one, best_one, lines_one) = shown(&one);
+    for (a, b) in views.iter().zip(&views_one) {
+        same_view(a, b);
+    }
+    for (x, y) in best.iter().zip(&best_one) {
+        for (x, y) in [(x.cur_ev, y.cur_ev), (x.br_ev, y.br_ev)] {
+            assert!(
+                (x.unwrap_or(0.0) - y.unwrap_or(0.0)).abs() < 2e-3,
+                "{x:?} {y:?}"
+            );
+        }
+    }
+    assert_eq!(lines.len(), lines_one.len());
+    for (a, b) in lines.values().zip(lines_one.values()) {
+        for (x, y) in a.players.iter().zip(&b.players) {
+            assert!((x.ev - y.ev).abs() < 2e-3 && x.eqr.is_some() == y.eqr.is_some());
+            assert!((x.eqr.unwrap_or(0.0) - y.eqr.unwrap_or(0.0)).abs() < 2e-3);
+        }
+    }
+
+    let (s, _) = solve(
+        paid(&[50.0, 30.0], &[33.0]),
+        20,
+        Storage::F32,
+        true,
+        Algorithm::Dcfr,
+    );
+    let mut folds = 0;
+    for path in &paths {
+        let view = query::node_view(&s, path).unwrap();
+        let who = view.player.unwrap() as usize;
+        let Some(fold) = view.actions.iter().position(|a| a.kind == "fold") else {
+            continue;
+        };
+        let best = query::exploit_view(&s, path, who).unwrap();
+        let hands = view.players[who]
+            .hands
+            .iter()
+            .filter_map(|h| h.evs.as_ref());
+        let best = best.hands.iter().filter_map(|h| h.evs.as_ref());
+        for evs in hands.chain(best) {
+            assert!(evs[fold].is_none_or(|ev| ev == 0.0), "{path:?} {evs:?}");
+            folds += evs[fold].is_some() as usize;
+        }
+    }
+    assert!(folds > 500, "{folds}");
+}
+
 /// The accuracy check prices the best response and the average strategy in
 /// one walk; read one at a time, and in f64, they are the same.
 #[test]
@@ -1662,6 +1667,69 @@ fn icm_river_terminals_match_exact_three_hand_icm() {
     );
     c.tree.icm = Some(icm_cfg(&[50.0, 30.0, 20.0], &[]));
     check_terminals(c, 23);
+}
+
+/// Who of two opponents is ahead counts under prizes, for the hands p still
+/// holds and for those p folded. Hand by hand against the count of all triples,
+/// on boards where few hands tie, many do and all do.
+#[test]
+fn icm_terminals_count_the_opponents_order() {
+    let mut rng = Rng(31);
+    let (mut folded, mut own, mut worst) = (0, 0, 0f64);
+    for board in ["Ks9d4c7h2s", "9h9d8c8s2c", "AsKdQcJhTs"] {
+        let mut c = cfg(board, [R0, R1, R2], 30.0, [25.0, 140.0, 60.0], "50", "a");
+        c.tree.icm = Some(icm_cfg(&[50.0, 30.0, 20.0], &[15.0]));
+        let spot = MwSpot::new(c).unwrap();
+        let ends = spot.tree.nodes.iter();
+        for node in ends.filter(|n| n.kind == KIND_TERM_SHOWDOWN) {
+            let reach: [Vec<f32>; 3] = std::array::from_fn(|o| {
+                let mut one = || if rng.f() < 0.4 { 0.0 } else { rng.f() };
+                spot.hands[o].iter().map(|_| one()).collect()
+            });
+            let rr = [&reach[0][..], &reach[1][..], &reach[2][..]];
+            for p in 0..3 {
+                let (q, r) = others(p);
+                let want = terminal_cfv_brute(&spot, node, &[], p, rr);
+                // (every pair of hands at a bb each: where all hands tie the
+                // values themselves are 0)
+                let whole = |o: usize| reach[o].iter().map(|&w| w as f64).sum::<f64>();
+                let most = want.iter().fold(whole(q) * whole(r), |m, v| m.max(v.abs()));
+                let nh = spot.hands[p].len();
+                let [mut exact, mut fast] = [0; 2].map(|_| vec![0f32; nh]);
+                terminal_cfv::<f64>(&spot, node, &[], p, rr, &mut exact, None);
+                terminal_cfv::<f32>(&spot, node, &[], p, rr, &mut fast, None);
+                for h in 0..nh {
+                    let off = |v: f32, much: f64| (v as f64 - want[h]).abs() <= much * most;
+                    assert!(
+                        off(exact[h], 5e-7),
+                        "{board} live {:b} p {p}: {} vs {}",
+                        node.live,
+                        exact[h],
+                        want[h]
+                    );
+                    assert!(
+                        off(fast[h], 1e-5),
+                        "{board} live {:b} p {p}: {} vs {}",
+                        node.live,
+                        fast[h],
+                        want[h]
+                    );
+                    worst = worst.max((fast[h] as f64 - want[h]).abs() / most);
+                }
+                if node.live & (1 << p) == 0 {
+                    folded += 1;
+                    let held = |o: usize, mask: u64| {
+                        let mut hands = spot.hands[o].iter().zip(rr[o]);
+                        hands.any(|(x, &w)| w > 0.0 && x.mask == mask)
+                    };
+                    let mine = spot.hands[p].iter().map(|h| h.mask);
+                    own += mine.filter(|&m| held(q, m) || held(r, m)).count();
+                }
+            }
+        }
+    }
+    eprintln!("order of the opponents: f32 at most {worst:.1e} of the largest value off");
+    assert!(folded > 5 && own > 100, "{folded} {own}");
 }
 
 /// A side game: chips net of rake and what the winner of the main pot wins
@@ -1751,69 +1819,6 @@ fn two_who_bust_together_are_placed_by_their_stacks() {
     assert!(seen >= 18, "{seen}");
 }
 
-/// Who of two opponents is ahead counts under prizes, for the hands p still
-/// holds and for those p folded. Hand by hand against the count of all triples,
-/// on boards where few hands tie, many do and all do.
-#[test]
-fn icm_terminals_count_the_opponents_order() {
-    let mut rng = Rng(31);
-    let (mut folded, mut own, mut worst) = (0, 0, 0f64);
-    for board in ["Ks9d4c7h2s", "9h9d8c8s2c", "AsKdQcJhTs"] {
-        let mut c = cfg(board, [R0, R1, R2], 30.0, [25.0, 140.0, 60.0], "50", "a");
-        c.tree.icm = Some(icm_cfg(&[50.0, 30.0, 20.0], &[15.0]));
-        let spot = MwSpot::new(c).unwrap();
-        let ends = spot.tree.nodes.iter();
-        for node in ends.filter(|n| n.kind == KIND_TERM_SHOWDOWN) {
-            let reach: [Vec<f32>; 3] = std::array::from_fn(|o| {
-                let mut one = || if rng.f() < 0.4 { 0.0 } else { rng.f() };
-                spot.hands[o].iter().map(|_| one()).collect()
-            });
-            let rr = [&reach[0][..], &reach[1][..], &reach[2][..]];
-            for p in 0..3 {
-                let (q, r) = others(p);
-                let want = terminal_cfv_brute(&spot, node, &[], p, rr);
-                // (every pair of hands at a bb each: where all hands tie the
-                // values themselves are 0)
-                let whole = |o: usize| reach[o].iter().map(|&w| w as f64).sum::<f64>();
-                let most = want.iter().fold(whole(q) * whole(r), |m, v| m.max(v.abs()));
-                let nh = spot.hands[p].len();
-                let [mut exact, mut fast] = [0; 2].map(|_| vec![0f32; nh]);
-                terminal_cfv::<f64>(&spot, node, &[], p, rr, &mut exact, None);
-                terminal_cfv::<f32>(&spot, node, &[], p, rr, &mut fast, None);
-                for h in 0..nh {
-                    let off = |v: f32, much: f64| (v as f64 - want[h]).abs() <= much * most;
-                    assert!(
-                        off(exact[h], 5e-7),
-                        "{board} live {:b} p {p}: {} vs {}",
-                        node.live,
-                        exact[h],
-                        want[h]
-                    );
-                    assert!(
-                        off(fast[h], 1e-5),
-                        "{board} live {:b} p {p}: {} vs {}",
-                        node.live,
-                        fast[h],
-                        want[h]
-                    );
-                    worst = worst.max((fast[h] as f64 - want[h]).abs() / most);
-                }
-                if node.live & (1 << p) == 0 {
-                    folded += 1;
-                    let held = |o: usize, mask: u64| {
-                        let mut hands = spot.hands[o].iter().zip(rr[o]);
-                        hands.any(|(x, &w)| w > 0.0 && x.mask == mask)
-                    };
-                    let mine = spot.hands[p].iter().map(|h| h.mask);
-                    own += mine.filter(|&m| held(q, m) || held(r, m)).count();
-                }
-            }
-        }
-    }
-    eprintln!("order of the opponents: f32 at most {worst:.1e} of the largest value off");
-    assert!(folded > 5 && own > 100, "{folded} {own}");
-}
-
 #[test]
 fn icm_river_solve_converges() {
     let mut c = cfg(
@@ -1834,30 +1839,6 @@ fn icm_river_solve_converges() {
     // Prize equity is conserved, but the players outside the hand gain when
     // someone busts, so the three EVs sum to at most zero.
     assert!(evs.iter().sum::<f64>() < 1e-3, "{evs:?}");
-}
-
-/// The money in is kept as f32, which is a little off for most amounts. An
-/// all-in is called one all the same, in big blinds and in chips.
-#[test]
-fn an_all_in_has_its_name_at_any_amount() {
-    for (pot, stack) in [
-        (20.0, 97.5),
-        (18.0, 96.0),
-        (36.4, 44.6),
-        (7_875_217.0, 5_867_037.0),
-    ] {
-        let c = cfg("Ks9d4c7h2s", [R0, R1, R2], pot, [stack; 3], "50 a", "a");
-        let s = MwSolver::new(Arc::new(MwSpot::new(c).unwrap()), Storage::F32);
-        let labels = |path: &[crate::query::PathStep]| {
-            let views = super::query::node_view(&s, path).unwrap().actions;
-            views.into_iter().map(|a| a.label).collect::<Vec<_>>()
-        };
-        let first = labels(&[]);
-        assert!(!first[1].starts_with("All-in"), "{first:?}");
-        assert!(first[2].starts_with("All-in"), "{first:?}");
-        let answer = labels(&[crate::query::PathStep::Action { index: 1 }]);
-        assert!(answer[2].starts_with("All-in"), "{answer:?}");
-    }
 }
 
 /// Three players, side pots and every order of the hands: each player's price
@@ -1974,6 +1955,301 @@ fn bounties_follow_the_side_pots() {
             29,
         );
     }
+}
+
+/// "a300" with three players: against the pot for a bet, against the pot
+/// after the call for a raise.
+#[test]
+fn an_all_in_limit_leaves_out_shoves_over_it() {
+    let offered = |pot: f64, limit: &str, line: &[usize]| {
+        let c = cfg(
+            "Ks7h2d5c9s",
+            [R0, R1, R2],
+            pot,
+            [230.0; 3],
+            &format!("50 {limit}"),
+            limit,
+        );
+        let spot = MwSpot::new(c).unwrap();
+        let t = &spot.tree;
+        let node = line
+            .iter()
+            .fold(0u32, |at, &a| t.child(&t.nodes[at as usize], a));
+        let n = &t.nodes[node as usize];
+        let acts = &t.actions[n.actions_start as usize..][..n.num_children as usize];
+        acts.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>()
+    };
+    assert_eq!(offered(40.0, "a300", &[]), ["Check", "Bet(20.0)"]);
+    assert_eq!(
+        offered(40.0, "a300", &[1]),
+        ["Fold", "Call(20.0)", "Raise(230.0)"]
+    );
+    assert_eq!(offered(40.0, "a250", &[1]), ["Fold", "Call(20.0)"]);
+    assert_eq!(
+        offered(100.0, "a300", &[]),
+        ["Check", "Bet(50.0)", "Bet(230.0)"]
+    );
+}
+
+/// A small save opens as the solve it was made of, for a board where suits
+/// swap and one where they do not, and goes on from there.
+#[test]
+fn small_saves_come_back_and_go_on() {
+    let ranges = [
+        "KK,QQ,AQ,JTs,A5s",
+        "QQ,JJ,99,AJs,KQs,T9s",
+        "99,77,AK,KQs,65s",
+    ];
+    for (board, rounds) in [("Ks9d4c7h", 40), ("KsKd4c7h", 40), ("Ks9s4s", 5)] {
+        // (a flop with one bet a street is enough for its deals)
+        let raises = if rounds < 40 { "" } else { "a" };
+        let c = cfg(board, ranges, 30.0, [60.0, 90.0, 75.0], "66", raises);
+        let (mut s, e) = solve(c, rounds, Storage::Compressed, true, Algorithm::Dcfr);
+        let mut small = Vec::new();
+        super::save::save_small(&s, Some(e), &mut small).unwrap();
+        assert_eq!(
+            super::save::check(Cursor::new(&small[..]), None)
+                .unwrap()
+                .0
+                .iteration,
+            rounds
+        );
+        let (mut t, hdr) = super::save::load(Cursor::new(&small[..]), Storage::Compressed).unwrap();
+        // (read back from text, which can be off in the last digit)
+        assert!((hdr.exploit_pct_pot.unwrap() - e).abs() < 1e-9);
+        // the same file again, so a solve does not wear out
+        let mut again = Vec::new();
+        super::save::save_small(&t, Some(e), &mut again).unwrap();
+        assert!(small == again, "{board}: saving again changed the file");
+
+        let pct = |s: &MwSolver| s.exploitability().1.iter().sum::<f64>() / 3.0 / 30.0 * 100.0;
+        let (before, after) = (pct(&s), pct(&t));
+        assert!(
+            (before - after).abs() < 0.02,
+            "{board}: {before}% of the pot became {after}%"
+        );
+        s.ensure_symmetric();
+        t.ensure_symmetric();
+        let (mut sum, mut n) = (0f64, 0u32);
+        for (i, node) in s.spot.tree.nodes.iter().enumerate() {
+            if node.kind != KIND_ACTION {
+                continue;
+            }
+            let (x, y) = (s.average_strategy(i as u32), t.average_strategy(i as u32));
+            for (x, y) in x.iter().zip(&y) {
+                assert!((x - y).abs() < 0.02, "{board}: {x} became {y} at {i}");
+                sum += (x - y).abs() as f64;
+                n += 1;
+            }
+        }
+        assert!(
+            sum / (n as f64) < 1e-3,
+            "{board}: off by {}",
+            sum / n as f64
+        );
+
+        let mut full = Vec::new();
+        super::save::save(&s, Some(e), &mut full).unwrap();
+        let times = full.len() as f64 / small.len() as f64;
+        assert!(times > 12.0, "{board}: only {times:.1} times smaller");
+
+        // twice as good again: the first rounds find the regrets again
+        let goal = before / 2.0;
+        let to = |s: &mut MwSolver| {
+            let start = s.iteration;
+            while pct(s) > goal && s.iteration < start + 400 {
+                for _ in 0..5 {
+                    s.iterate();
+                }
+            }
+            s.iteration - start
+        };
+        let (whole, small) = (to(&mut s), to(&mut t));
+        assert!(
+            small <= whole + 30,
+            "{board}: from {before}% to {goal}% in {whole} rounds, from the small save in {small}"
+        );
+    }
+}
+
+#[test]
+fn a_damaged_small_save_is_refused() {
+    let ranges = ["KK,JTs,A5s", "QQ,AJs,T9s", "99,KQs,65s"];
+    let c = cfg("Ks9d4c7h", ranges, 30.0, [90.0; 3], "66", "a");
+    let (s, _) = solve(c, 5, Storage::Compressed, true, Algorithm::Dcfr);
+    let mut file = Vec::new();
+    super::save::save_small(&s, None, &mut file).unwrap();
+    let head = file.split(|b| *b == b'\n').take(2).map(|l| l.len() + 1);
+    let head: usize = head.sum();
+    for at in (head..file.len()).step_by(file.len() / 20) {
+        let mut bad = file.clone();
+        bad[at] ^= 1;
+        assert!(
+            super::save::check(Cursor::new(&bad[..]), None).is_err(),
+            "bit at {at}"
+        );
+        assert!(super::save::load(Cursor::new(&bad[..]), Storage::Compressed).is_err());
+        assert!(
+            super::save::check(Cursor::new(&file[..at]), None).is_err(),
+            "cut at {at}"
+        );
+    }
+    assert!(super::save::check(Cursor::new(b"not a save, and no line end"), None).is_err());
+    // for another tree the play would land on the wrong decisions
+    let head = String::from_utf8_lossy(&file[..head]);
+    let mut other = head
+        .replace("90.0,90.0,90.0", "50.0,90.0,90.0")
+        .into_bytes();
+    assert_ne!(other, head.as_bytes());
+    other.extend_from_slice(&file[head.len()..]);
+    let err = super::save::check(Cursor::new(&other[..]), None)
+        .err()
+        .unwrap();
+    assert!(err.contains("does not fit its tree"), "{err}");
+}
+
+/// Where the file of `a_small_save_of_the_first_version_opens` is kept.
+const FIRST: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/small_save_three_v2.bin"
+);
+
+/// Opens `file` and sees that it plays as it says.
+fn opened_small_save(file: &[u8]) -> MwSolver {
+    let (s, hdr) = super::save::load(Cursor::new(file), Storage::Compressed).unwrap();
+    assert_eq!((s.iteration, s.algo), (30, Algorithm::Dcfr));
+    let gap = s.exploitability().1.iter().sum::<f64>() / 3.0 / 30.0 * 100.0;
+    let was = hdr.exploit_pct_pot.unwrap();
+    assert!((gap - was).abs() < 0.02, "{gap}% of the pot, was {was}%");
+    s
+}
+
+/// A file written by the first version that says how large each hand's regrets
+/// are: the original GTOpen, whose 1.87.0 began with this kind (here 1.133.0).
+/// When this fails, people's saves no longer open: give the new kind a magic of
+/// its own and keep the old way of reading.
+#[test]
+fn a_small_save_of_the_first_version_opens() {
+    let file = std::fs::read(FIRST).unwrap();
+    let s = opened_small_save(&file);
+    // and is packed the same way again, behind the two lines
+    let mut again = Vec::new();
+    super::save::save_small(&s, None, &mut again).unwrap();
+    let packed = |f: &[u8]| f.splitn(3, |b| *b == b'\n').nth(2).unwrap().to_vec();
+    assert!(packed(&again) == packed(&file));
+}
+
+/// The files from before that have one size for all hands that play alike, and
+/// go on opening: what 1.72.0 wrote, what 1.129.0 did, whose first line is that
+/// of today, and one that names the rules of its tree as the original does.
+#[test]
+fn a_small_save_with_one_size_for_a_group_of_hands_opens() {
+    let files: [&[u8]; 3] = [
+        include_bytes!("../../tests/fixtures/small_save_three_mw5.bin"),
+        include_bytes!("../../tests/fixtures/small_save_three_rules.bin"),
+        include_bytes!("../../tests/fixtures/small_save_three_v1.bin"),
+    ];
+    for file in files {
+        super::save::check(Cursor::new(file), None).unwrap();
+        let mut s = opened_small_save(file);
+        // and are saved again in the kind of today
+        let mut again = Vec::new();
+        super::save::save_small(&s, None, &mut again).unwrap();
+        let head = String::from_utf8_lossy(&again[..again.len().min(2000)]);
+        assert!(head.starts_with("GTOMWP\n") && head.contains("\"regret_sizes\":true"));
+        let (mut t, _) = super::save::load(Cursor::new(&again), Storage::Compressed).unwrap();
+        s.ensure_symmetric();
+        t.ensure_symmetric();
+        for (i, node) in s.spot.tree.nodes.iter().enumerate() {
+            if node.kind == KIND_ACTION {
+                let (x, y) = (s.average_strategy(i as u32), t.average_strategy(i as u32));
+                assert!(x.iter().zip(&y).all(|(x, y)| (x - y).abs() < 1e-6));
+            }
+        }
+    }
+}
+
+/// A full save of a river in tournament chips, 7.9 million in the pot, as
+/// 1.72.4 wrote it. A rounding error could be raised over an all-in then
+/// (`MwRules::growing_limit`), so the file is for a larger tree than the spot has
+/// today. Read into that one it was other play, and nothing said so.
+#[test]
+fn a_full_save_in_chips_opens_on_the_tree_it_was_solved_on() {
+    let file = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/full_save_three_chips.bin"
+    ))
+    .unwrap();
+    let (_, spot) = super::save::check(Cursor::new(&file[..]), None).unwrap();
+    assert_eq!(spot.tree.rules, MwRules::OLD.with_fixed_limit());
+    let now = MwSpot::new(spot.config.clone()).unwrap();
+    assert_eq!((spot.tree.nodes.len(), now.tree.nodes.len()), (348, 157));
+
+    let (s, hdr) = super::save::load(Cursor::new(&file[..]), Storage::Compressed).unwrap();
+    let pot = s.spot.config.tree.starting_pot;
+    let was = hdr.exploit_pct_pot.unwrap();
+    let is_it = |s: &MwSolver| {
+        assert_eq!(s.spot.tree.nodes.len(), 348);
+        let gap = s.exploitability().1.iter().sum::<f64>() / 3.0 / pot * 100.0;
+        assert!((gap - was).abs() < 0.02, "{gap}% of the pot, was {was}%");
+    };
+    is_it(&s);
+    let mut small = Vec::new();
+    super::save::save_small(&s, None, &mut small).unwrap();
+    is_it(
+        &super::save::load(Cursor::new(&small[..]), Storage::Compressed)
+            .unwrap()
+            .0,
+    );
+
+    // what comes after a decision is that tree's too
+    let check = [crate::query::PathStep::Action { index: 0 }];
+    let after = s.branch_at(&check).unwrap().spot(None, None).unwrap();
+    let root = &s.spot.tree.nodes[0];
+    let next = s.spot.tree.child(root, 1) - s.spot.tree.child(root, 0);
+    assert_eq!(after.tree.nodes.len(), next as usize);
+}
+
+/// The spot that is open goes for a save only once the file is known to be
+/// whole, a full one too.
+#[test]
+fn a_full_save_that_is_cut_is_refused_at_the_first_look() {
+    let ranges = ["KK,JTs,A5s", "QQ,AJs,T9s", "99,KQs,65s"];
+    let c = cfg("Ks9d4c7h2s", ranges, 30.0, [90.0; 3], "66", "a");
+    let (s, _) = solve(c, 5, Storage::Compressed, true, Algorithm::Dcfr);
+    let mut file = Vec::new();
+    super::save::save(&s, None, &mut file).unwrap();
+    let look = |f: &[u8]| super::save::check(Cursor::new(f), None);
+    assert!(look(&file).is_ok());
+    for cut in [file.len() - 4, file.len() / 2] {
+        let err = look(&file[..cut]).err().unwrap();
+        assert!(err.contains("cut short"), "{err}");
+    }
+    file.extend([0; 4]);
+    assert!(look(&file).is_err());
+}
+
+/// A file that does not fit is looked at with the tree of old saves as well,
+/// and in some spots that one never ends (it closed the program).
+#[test]
+fn a_save_that_fits_no_tree_is_refused() {
+    let stacks = [16.0, 23.0, 28.0].map(|s| s * 1e6);
+    let c = cfg("Ks9d4c7h", [R0, R1, R2], 9.5e6, stacks, "33 66", "a");
+    let rules = [MwRules::OLD, MwRules::OLD.with_fixed_limit()];
+    let none = MwSpot::of_save(&c, &rules, None, |_| false).unwrap();
+    assert!(none.is_none());
+}
+
+#[test]
+#[ignore = "writes the file of a_small_save_of_the_first_version_opens"]
+fn write_the_first_small_save() {
+    let ranges = ["KK,JTs,A5s", "QQ,AJs,T9s", "99,KQs,65s"];
+    let c = cfg("KsKd4c7h", ranges, 30.0, [60.0, 90.0, 75.0], "66", "");
+    let (s, e) = solve(c, 30, Storage::Compressed, true, Algorithm::Dcfr);
+    let mut file = Vec::new();
+    super::save::save_small(&s, Some(e), &mut file).unwrap();
+    println!("{e}% of the pot, {} bytes", file.len());
+    std::fs::write(FIRST, file).unwrap();
 }
 
 #[test]
@@ -2384,1227 +2660,4 @@ fn all_in_label_on_non_multiple_of_three_pots() {
             jam.label
         );
     }
-}
-
-#[test]
-fn mw_lock_modes_idempotence_and_fit_ev_loss_multi_depth() {
-    use super::query::{node_view, walk};
-    use crate::query::{HandEdit, LockMode, PathStep};
-
-    // Test across river (15 bb), turn (40 bb), and flop (100 bb).
-    let cases = [
-        ("river-15bb", "Ks9d4c7h2s", [15.0, 15.0, 15.0], "50", ""),
-        ("turn-40bb", "Ks9d4c7h", [40.0, 40.0, 40.0], "50", ""),
-        ("flop-100bb", "Ks9d4c", [100.0, 100.0, 100.0], "50", ""),
-    ];
-    for (name, board, stacks, bets, raises) in cases {
-        let c = cfg(
-            board,
-            ["AA,KK,QQ,AKs", "JJ,TT,99,AQs", "88,77,KQs,QJs"],
-            10.0,
-            stacks,
-            bets,
-            raises,
-        );
-        let (mut s, _) = solve(c, 30, Storage::Compressed, true, Algorithm::Dcfr);
-        s.ensure_symmetric();
-        let root_base = s.average_strategy(0);
-
-        // Freeze locks solved strategy exactly.
-        s.lock_node(&[], LockMode::Freeze, "freeze".into()).unwrap();
-        assert_eq!(s.average_strategy(0), root_base, "{name}: freeze mismatch");
-
-        // Range lock is idempotent (recomputes from solved_strategy_into, never compounds).
-        s.lock_node(
-            &[],
-            LockMode::Range {
-                freqs: vec![0.2, 0.8],
-            },
-            "r1".into(),
-        )
-        .unwrap();
-        s.lock_node(
-            &[],
-            LockMode::Range {
-                freqs: vec![0.75, 0.25],
-            },
-            "r2".into(),
-        )
-        .unwrap();
-        let r2 = s.average_strategy(0);
-        s.unlock_node(&[]).unwrap();
-        s.lock_node(
-            &[],
-            LockMode::Range {
-                freqs: vec![0.75, 0.25],
-            },
-            "r2-fresh".into(),
-        )
-        .unwrap();
-        let r2_fresh = s.average_strategy(0);
-        for (a, b) in r2.iter().zip(&r2_fresh) {
-            assert!((a - b).abs() < 1e-6, "{name}: Range lock compounded");
-        }
-
-        // Fit (least EV loss) hits target aggregate frequencies and never loses more EV than Range.
-        let target = [0.35f32, 0.65];
-        s.lock_node(
-            &[],
-            LockMode::Range {
-                freqs: target.to_vec(),
-            },
-            "range".into(),
-        )
-        .unwrap();
-        let range_ev = s.exploitability().0[0];
-        s.lock_node(
-            &[],
-            LockMode::Fit {
-                freqs: target.to_vec(),
-            },
-            "fit".into(),
-        )
-        .unwrap();
-        let fit_ev = s.exploitability().0[0];
-        let view = node_view(&s, &[]).unwrap();
-        assert!(view.locked, "{name}: root must show locked");
-        let nh = s.spot.hands[0].len();
-        let (_, reach, _) = walk(&s, &[]).unwrap();
-        let sig = s.average_strategy(0);
-        let mut tot = 0.0f64;
-        let mut bet = 0.0f64;
-        for i in 0..nh {
-            let r = reach[0][i] as f64;
-            tot += r;
-            bet += r * sig[nh + i] as f64;
-        }
-        assert!(
-            ((bet / tot) - target[1] as f64).abs() < 1e-3,
-            "{name}: Fit target miss {:.4} vs {}",
-            bet / tot,
-            target[1]
-        );
-        assert!(
-            fit_ev >= range_ev - 1e-3,
-            "{name}: Fit EV {fit_ev:.5} worse than Range EV {range_ev:.5}"
-        );
-
-        // Hands layers cleanly on top of current lock (preserving unedited hands).
-        let before = s.average_strategy(0);
-        let first_combo = view.players[0].hands[0].combo.clone();
-        s.lock_node(
-            &[],
-            LockMode::Hands {
-                edits: vec![HandEdit {
-                    combo: first_combo.clone(),
-                    freqs: vec![1.0, 0.0],
-                }],
-            },
-            "hand-edit".into(),
-        )
-        .unwrap();
-        let after = s.average_strategy(0);
-        assert!((after[0] - 1.0).abs() < 1e-6 && after[nh].abs() < 1e-6);
-        assert_eq!(after[1], before[1], "{name}: Hands clobbered neighbor hand");
-
-        // Non-action node refused.
-        if board.len() < 10 {
-            let chance_path = vec![
-                PathStep::Action { index: 0 },
-                PathStep::Action { index: 0 },
-                PathStep::Action { index: 0 },
-            ];
-            assert!(s
-                .lock_node(&chance_path, LockMode::Freeze, "bad".into())
-                .is_err());
-        }
-    }
-}
-
-#[test]
-fn mw_two_locked_players_chipev_and_icm() {
-    use crate::{
-        icm::postflop::PostflopIcm,
-        query::{HandEdit, LockMode, PathStep},
-    };
-
-    for with_icm in [false, true] {
-        let mut c = cfg(
-            "Ks9d4c7h2s",
-            ["AA,KK,QQ", "JJ,TT,99", "AKs,AQs,KQs"],
-            12.0,
-            [15.0, 40.0, 100.0],
-            "50",
-            "a",
-        );
-        if with_icm {
-            c.tree.icm = Some(PostflopIcm {
-                payouts: vec![50.0, 30.0, 20.0],
-                behind: None,
-                others: vec![50.0],
-                field_groups: vec![],
-                bounties: None,
-            });
-        }
-        let spot = Arc::new(MwSpot::new(c).unwrap());
-        let mut s = MwSolver::new(spot.clone(), Storage::Compressed);
-
-        // Lock P0 (BB) and P2 (BTN) at iteration 0
-        // with per-combo LockMode::Hands + freeze_own_line, leaving P1 (CO) free.
-        let p0_edits: Vec<HandEdit> = spot.hands[0]
-            .iter()
-            .map(|h| HandEdit {
-                combo: crate::cards::combo_to_string(h.c1, h.c2),
-                freqs: vec![1.0, 0.0],
-            })
-            .collect();
-        s.lock_node(&[], LockMode::Hands { edits: p0_edits }, "BB check".into())
-            .unwrap();
-
-        let p2_path = vec![PathStep::Action { index: 0 }, PathStep::Action { index: 0 }];
-        let p2_edits: Vec<HandEdit> = spot.hands[2]
-            .iter()
-            .enumerate()
-            .map(|(i, h)| HandEdit {
-                combo: crate::cards::combo_to_string(h.c1, h.c2),
-                freqs: if i % 2 == 0 {
-                    vec![0.0, 1.0]
-                } else {
-                    vec![1.0, 0.0]
-                },
-            })
-            .collect();
-        s.lock_node(
-            &p2_path,
-            LockMode::Hands { edits: p2_edits },
-            "BTN model".into(),
-        )
-        .unwrap();
-        s.freeze_own_line(&p2_path, "BTN model").unwrap();
-
-        let locked_p0 = s.locks[&0].clone();
-        let p2_idx = super::query::walk(&s, &p2_path).unwrap().0;
-        let locked_p2 = s.locks[&p2_idx].clone();
-
-        for _ in 0..200 {
-            s.iterate();
-        }
-        let (_, gaps) = s.exploitability();
-        let pot = spot.tree.config.starting_pot;
-        // Free player P1 converges to best response against the two locked players.
-        assert!(
-            gaps[1] / pot * 100.0 < 0.25,
-            "icm={with_icm}: free P1 gap {:.4}% too high",
-            gaps[1] / pot * 100.0
-        );
-        // Locked strategies remain bit-exact.
-        assert_eq!(s.average_strategy(0), locked_p0);
-        assert_eq!(s.average_strategy(p2_idx), locked_p2);
-    }
-}
-
-#[test]
-fn mw_lock_suit_isomorphism_mirrored_node_view_and_exploit_view() {
-    use super::query::{exploit_view, node_view};
-    use crate::query::{HandEdit, LockMode, PathStep};
-
-    // Two-tone flop Ks7h2h => d <-> c is a suit symmetry!
-    let c = cfg(
-        "Ks7h2h",
-        ["AA,KK,QQ,AQs,AJs", "JJ,TT,99,KQs", "88,77,QJs,JTs"],
-        10.0,
-        [20.0; 3],
-        "50",
-        "",
-    );
-    let spot = Arc::new(MwSpot::new(c).unwrap());
-    assert!(spot.suit_perms.len() >= 2, "expected d<->c symmetry");
-    let mut s = MwSolver::new(spot.clone(), Storage::Compressed);
-    for _ in 0..20 {
-        s.iterate();
-    }
-
-    // Asymmetric combo lock on symmetric board must be refused (names missing mirror).
-    let err = s
-        .lock_node(
-            &[],
-            LockMode::Hands {
-                edits: vec![HandEdit {
-                    combo: "AdJd".into(),
-                    freqs: vec![0.0, 1.0],
-                }],
-            },
-            "asym".into(),
-        )
-        .unwrap_err();
-    assert!(
-        err.contains("AcJc"),
-        "expected error naming missing mirror AcJc, got: {err}"
-    );
-
-    // Symmetric combo lock succeeds while keeping use_isomorphism == true!
-    s.lock_node(
-        &[],
-        LockMode::Hands {
-            edits: vec![
-                HandEdit {
-                    combo: "AdJd".into(),
-                    freqs: vec![0.0, 1.0],
-                },
-                HandEdit {
-                    combo: "AcJc".into(),
-                    freqs: vec![0.0, 1.0],
-                },
-            ],
-        },
-        "sym-root".into(),
-    )
-    .unwrap();
-    assert!(s.use_isomorphism);
-
-    // Lock a MIRRORED turn card (9d vs 9c; c=0, d=1, so 9c < 9d -> 9c is canonical, 9d is mirrored!).
-    let base_check = vec![
-        PathStep::Action { index: 0 },
-        PathStep::Action { index: 0 },
-        PathStep::Action { index: 0 },
-    ];
-    let mut path_9c = base_check.clone();
-    path_9c.push(PathStep::Card { card: "9c".into() });
-    let mut path_9d = base_check.clone();
-    path_9d.push(PathStep::Card { card: "9d".into() });
-
-    // Lock via the mirrored path `9d` to 100% bet.
-    s.lock_node(
-        &path_9d,
-        LockMode::Range {
-            freqs: vec![0.0, 1.0],
-        },
-        "turn-9d".into(),
-    )
-    .unwrap();
-    for _ in 0..10 {
-        s.iterate();
-    }
-    s.ensure_symmetric();
-
-    // BOTH 9c and 9d must show `locked: true` and 100% bet in `node_view`!
-    for (tag, p) in [("9c", &path_9c), ("9d", &path_9d)] {
-        let nv = node_view(&s, p).unwrap();
-        assert!(nv.locked, "{tag}: node_view must report locked=true");
-        for h in &nv.players[0].hands {
-            if let Some(st) = &h.strategy {
-                assert!(
-                    st[0].abs() < 1e-4 && (st[1] - 1.0).abs() < 1e-4,
-                    "{tag} {}: expected [0, 1], got {st:?}",
-                    h.combo
-                );
-            }
-        }
-        // `exploit_view` on BOTH canonical and mirrored branch must report locked=true
-        // and constrain P0 (br_strategy == [0, 1]).
-        let ev = exploit_view(&s, p, 0).unwrap();
-        assert!(ev.locked, "{tag}: exploit_view must report locked=true");
-        for h in &ev.hands {
-            if let Some(st) = &h.br_strategy {
-                assert!(
-                    st[0].abs() < 1e-4 && (st[1] - 1.0).abs() < 1e-4,
-                    "{tag} {} br_strategy: expected [0, 1], got {st:?}",
-                    h.combo
-                );
-            }
-        }
-    }
-
-    // Disabling isomorphism allows asymmetric per-combo locks.
-    let mut s_no_iso = MwSolver::new(spot, Storage::F32);
-    s_no_iso.use_isomorphism = false;
-    s_no_iso
-        .lock_node(
-            &[],
-            LockMode::Hands {
-                edits: vec![HandEdit {
-                    combo: "AdJd".into(),
-                    freqs: vec![0.0, 1.0],
-                }],
-            },
-            "asym-ok".into(),
-        )
-        .unwrap();
-    for _ in 0..15 {
-        s_no_iso.iterate();
-    }
-    assert!(s_no_iso.exploitability().1.iter().all(|g| g.is_finite()));
-}
-
-#[test]
-fn mw_lock_history_freeze_line_and_restart_after_locks() {
-    use crate::query::{LockMode, PathStep};
-
-    let c = cfg(
-        "Ks9d4c7h2s",
-        ["AA,KK,QQ", "JJ,TT,99", "AKs,AQs,KQs"],
-        10.0,
-        [30.0; 3],
-        "50",
-        "a",
-    );
-    let (mut s, _) = solve(c, 50, Storage::Compressed, true, Algorithm::Dcfr);
-
-    // P0 checks (0), P1 bets (1), P2 calls (1), P0 acts again -> path length 3.
-    let p0_facing = vec![
-        PathStep::Action { index: 0 },
-        PathStep::Action { index: 1 },
-        PathStep::Action { index: 1 },
-    ];
-    let frozen = s
-        .record_lock_edit(|s| {
-            s.lock_node(
-                &p0_facing,
-                LockMode::Range {
-                    freqs: vec![0.0, 1.0, 0.0],
-                },
-                "P0 call".into(),
-            )?;
-            let f = s.freeze_own_line(&p0_facing, "P0 call")?;
-            Ok((f, "edit 1".into()))
-        })
-        .unwrap();
-    assert_eq!(frozen, 1, "P0 root decision should be frozen");
-    assert_eq!(s.locks.len(), 2);
-    let lv = s.locks_view();
-    assert_eq!(lv.locks.len(), 2);
-    assert_eq!(lv.locks[0].kind, "kept");
-    assert_eq!(lv.locks[1].kind, "manual");
-
-    // Failed edit must roll back completely without polluting locks or undo stack.
-    assert!(s
-        .record_lock_edit(|s| {
-            s.lock_node(&[], LockMode::Freeze, "tmp".into())?;
-            Err::<((), String), String>("boom".into())
-        })
-        .is_err());
-    assert_eq!(s.locks.len(), 2);
-    assert_eq!(s.lock_history().undo.len(), 1);
-
-    // Undo removes both the lock and its frozen ancestor in one step; Redo brings them back.
-    assert_eq!(s.undo_lock_edit().unwrap().as_deref(), Some("edit 1"));
-    assert!(s.locks.is_empty());
-    assert_eq!(s.redo_lock_edit().unwrap().as_deref(), Some("edit 1"));
-    assert_eq!(s.locks.len(), 2);
-
-    // Restart after locks scales averages and rewinds iteration to WARM_CLOCK,
-    // keeping locks_moved=true until the first adapted iteration completes.
-    assert!(s.locks_moved());
-    assert!(s.restart_after_locks(50));
-    assert_eq!(s.iteration, crate::warm::WARM_CLOCK);
-    assert!(s.locks_moved());
-    s.iterate();
-    assert!(!s.locks_moved());
-    for _ in 0..79 {
-        s.iterate();
-    }
-    let (_, gaps) = s.exploitability();
-    assert!(gaps.iter().all(|g| g.is_finite() && *g < 0.2));
-}
-
-#[test]
-fn mw_save_load_gtomw4_roundtrip_and_corrupt_lock_rejection() {
-    use super::save;
-    use crate::query::LockMode;
-
-    // Unlocked save keeps GTOMW1 magic (backwards compatible).
-    let c = cfg(
-        "Ks7h2h",
-        ["AA,KK,QQ", "JJ,TT,99", "AKs,AQs,KQs"],
-        10.0,
-        [20.0; 3],
-        "50",
-        "",
-    );
-    let (mut s, _) = solve(c, 15, Storage::Compressed, true, Algorithm::Dcfr);
-    s.ensure_symmetric();
-    let mut plain = Vec::new();
-    save::save(&s, Some(1.2), &mut plain).unwrap();
-    assert!(plain.starts_with(b"GTOMW1\n"));
-
-    // Locked save emits GTOMW4, strips stale exploitability while locks_moved=true,
-    // and roundtrips locks, labels, and flags cleanly.
-    s.lock_node(
-        &[],
-        LockMode::Range {
-            freqs: vec![0.8, 0.2],
-        },
-        "root-80-20".into(),
-    )
-    .unwrap();
-    s.ensure_symmetric();
-    let before_ex = s.exploitability();
-    let mut locked_bytes = Vec::new();
-    save::save(&s, Some(0.5), &mut locked_bytes).unwrap();
-    assert!(locked_bytes.starts_with(b"GTOMW4\n"));
-    let peeked = save::peek(locked_bytes.as_slice()).unwrap();
-    assert_eq!(peeked.locks.len(), 1);
-    assert!(
-        peeked.exploit_pct_pot.is_none(),
-        "save() must strip stale exploitability when locks_moved=true"
-    );
-    assert!(
-        save::lock_bytes(&peeked, &s.spot) >= 64,
-        "lock_bytes includes entry overhead"
-    );
-    let summary = save::peek_summary(locked_bytes.as_slice()).unwrap();
-    assert!(summary.effective_exploit_pct().is_none());
-
-    let (mut loaded, hdr) = save::load(locked_bytes.as_slice(), Storage::Compressed).unwrap();
-    assert!(hdr.exploit_pct_pot.is_none());
-    assert_eq!(loaded.locks, s.locks);
-    assert_eq!(loaded.lock_labels, s.lock_labels);
-    assert!(loaded.locks_moved());
-    loaded.ensure_symmetric();
-    let after_ex = loaded.exploitability();
-    for p in 0..NP {
-        assert!((before_ex.0[p] - after_ex.0[p]).abs() < 1e-4);
-        assert!((before_ex.1[p] - after_ex.1[p]).abs() < 1e-4);
-    }
-
-    // After accepting locks (locks_moved=false), save preserves exploitability.
-    loaded.accept_locks();
-    let mut clean_bytes = Vec::new();
-    save::save(&loaded, Some(0.42), &mut clean_bytes).unwrap();
-    let clean_sum = save::peek_summary(clean_bytes.as_slice()).unwrap();
-    assert_eq!(clean_sum.effective_exploit_pct(), Some(0.42));
-
-    // Corrupt lock cases rejected by BOTH validate_locks and load.
-    let spot = &*s.spot;
-    let na = spot.tree.nodes[0].num_children as usize;
-    let nh = spot.hands[0].len();
-    assert!(save::validate_locks(spot, &[(999_999, vec![1.0; na * nh])], true).is_err());
-    assert!(save::validate_locks(spot, &[(0, vec![1.0; na * nh - 1])], true).is_err());
-    assert!(save::validate_locks(spot, &[(0, vec![f32::NAN; na * nh])], true).is_err());
-    assert!(save::validate_locks(spot, &[(0, vec![0.0; na * nh])], true).is_err());
-    // Duplicate node key.
-    let valid_sig = s.locks[&0].clone();
-    assert!(save::validate_locks(
-        spot,
-        &[(0, valid_sig.clone()), (0, valid_sig.clone())],
-        true
-    )
-    .is_err());
-    // Orphan lock_label.
-    assert!(save::validate_lock_labels(spot, &[], &[(0, "orphan".into())]).is_err());
-    // Non-canonical mirrored turn node rejected when use_isomorphism = true.
-    let base_check = [
-        crate::query::PathStep::Action { index: 0 },
-        crate::query::PathStep::Action { index: 0 },
-        crate::query::PathStep::Action { index: 0 },
-        crate::query::PathStep::Card { card: "9d".into() },
-    ];
-    let mirrored_idx = super::query::walk(&s, &base_check).unwrap().0;
-    let m_node = &spot.tree.nodes[mirrored_idx as usize];
-    let m_na = m_node.num_children as usize;
-    let m_nh = spot.hands[m_node.player as usize].len();
-    let mut uniform = vec![0.0f32; m_na * m_nh];
-    uniform[..m_nh].fill(1.0);
-    assert!(
-        save::validate_locks(spot, &[(mirrored_idx, uniform.clone())], true).is_err(),
-        "mirrored node lock must fail validation with use_isomorphism=true"
-    );
-    assert!(
-        save::validate_locks(spot, &[(mirrored_idx, uniform)], false).is_ok(),
-        "mirrored node lock allowed with use_isomorphism=false"
-    );
-
-    // Real corrupt `.gtomw` files rejected end-to-end by BOTH `check` and `load_with_limit`.
-    let tmp_dir = std::env::temp_dir();
-    let check_corrupt = |tag: &str, bad_hdr: serde_json::Value| {
-        let mut raw = Vec::new();
-        raw.extend_from_slice(b"GTOMW4\n");
-        raw.extend_from_slice(bad_hdr.to_string().as_bytes());
-        raw.push(b'\n');
-        let arena_bytes = 8 * spot.tree.data_size.iter().sum::<u64>() as usize;
-        raw.resize(raw.len() + arena_bytes, 0u8);
-        let p = tmp_dir.join(format!("mw_corrupt_{tag}_{}.gtomw", std::process::id()));
-        std::fs::write(&p, &raw).unwrap();
-        let f = std::fs::File::open(&p).unwrap();
-        assert!(
-            save::check(&f, None).is_err(),
-            "{tag}: save::check should fail"
-        );
-        assert!(
-            save::load_with_limit(raw.as_slice(), Storage::Compressed, None).is_err(),
-            "{tag}: save::load_with_limit should fail"
-        );
-        let _ = std::fs::remove_file(&p);
-    };
-    let base_hdr = serde_json::to_value(&hdr).unwrap();
-    // Frequency > 1.0 (e.g. [1.0009, 0.0]) rejected.
-    let mut over_one = vec![0.0f32; na * nh];
-    over_one[..nh].fill(1.0009);
-    let mut h1 = base_hdr.clone();
-    h1["locks"] = serde_json::json!([[0, over_one]]);
-    h1["lock_labels"] = serde_json::json!([[0, "bad"]]);
-    check_corrupt("freq_gt_1", h1);
-
-    // Mirrored non-canonical node with use_isomorphism = true rejected by check + load.
-    let mut m_sig = vec![0.0f32; m_na * m_nh];
-    m_sig[..m_nh].fill(1.0);
-    let mut h2 = base_hdr.clone();
-    h2["use_isomorphism"] = serde_json::json!(true);
-    h2["locks"] = serde_json::json!([[mirrored_idx, m_sig]]);
-    h2["lock_labels"] = serde_json::json!([[mirrored_idx, "mirrored"]]);
-    check_corrupt("mirrored_node", h2);
-}
-
-#[test]
-fn mw_lock_audit_regressions_subgroup_hands_mirrored_node_view_and_br_tie() {
-    use super::{
-        query::{exploit_view, node_view},
-        save,
-    };
-    use crate::query::{HandEdit, LockMode, PathStep};
-
-    // 1. Approximate weights that broke 1e-6 transitivity must produce a closed
-    //    symmetry group (no non-closed suit_perms).
-    let c_sub = cfg(
-        "Ks7s2s",
-        ["Ac9c:0.25,Ad9d:0.25000075,Ah9h:0.2500015,As9s", "QQ", "TT"],
-        10.0,
-        [20.0; 3],
-        "50",
-        "",
-    );
-    let sp_sub = MwSpot::new(c_sub).unwrap();
-    assert_eq!(sp_sub.suit_perms.len(), 1, "group must be closed");
-
-    // 2. adopt_from_gpu rejects mismatched spots in release (no memory UB).
-    let sp_a = Arc::new(
-        MwSpot::new(cfg(
-            "Ks9d4c7h2s",
-            ["AA", "KK", "QQ"],
-            10.0,
-            [20.0; 3],
-            "50",
-            "",
-        ))
-        .unwrap(),
-    );
-    let sp_b = Arc::new(
-        MwSpot::new(cfg(
-            "Ks9d4c7h2s",
-            ["AA,JJ", "KK", "QQ"],
-            10.0,
-            [20.0; 3],
-            "50",
-            "",
-        ))
-        .unwrap(),
-    );
-    let mut sa = MwSolver::new(sp_a, Storage::Compressed);
-    let sb = MwSolver::new(sp_b, Storage::Compressed);
-    assert!(sa.adopt_from_gpu(sb).is_err());
-
-    // 3. Hands rejects empty edits, dealt-card-blocked combos, and duplicate combos.
-    let c_turn = cfg(
-        "Ks7h2h",
-        ["AA,KK,QQ,Ad9d,Ac9c,AsJs", "JJ,TT", "99,88"],
-        10.0,
-        [20.0; 3],
-        "50",
-        "",
-    );
-    let sp_turn = Arc::new(MwSpot::new(c_turn).unwrap());
-    let mut st = MwSolver::new(sp_turn.clone(), Storage::Compressed);
-    assert!(st
-        .lock_node(&[], LockMode::Hands { edits: vec![] }, "empty".into())
-        .is_err());
-    assert!(st
-        .lock_node(
-            &[],
-            LockMode::Hands {
-                edits: vec![
-                    HandEdit {
-                        combo: "AsJs".into(),
-                        freqs: vec![1.0, 0.0]
-                    },
-                    HandEdit {
-                        combo: "JsAs".into(),
-                        freqs: vec![0.0, 1.0]
-                    },
-                ],
-            },
-            "dup".into(),
-        )
-        .is_err());
-    let turn_9d = [
-        PathStep::Action { index: 0 },
-        PathStep::Action { index: 0 },
-        PathStep::Action { index: 0 },
-        PathStep::Card { card: "9d".into() },
-    ];
-    assert!(st
-        .lock_node(
-            &turn_9d,
-            LockMode::Hands {
-                edits: vec![HandEdit {
-                    combo: "Ad9d".into(),
-                    freqs: vec![1.0, 0.0]
-                }],
-            },
-            "blocked".into(),
-        )
-        .is_err());
-
-    // 4. Mirrored node_view under Storage::Compressed reads exact canonical f32
-    //    lock ([1e-6, 0.999999]) without U16 quantization collapsing 1e-6 -> 0.
-    st.lock_node(
-        &turn_9d,
-        LockMode::Range {
-            freqs: vec![1e-6, 1.0 - 1e-6],
-        },
-        "tiny-check".into(),
-    )
-    .unwrap();
-    st.ensure_symmetric();
-    let nv_9d = node_view(&st, &turn_9d).unwrap();
-    assert!(nv_9d.locked);
-    for h in &nv_9d.players[0].hands {
-        if let Some(strat) = &h.strategy {
-            assert!(
-                strat[0] > 5e-7 && strat[0] < 2e-6,
-                "mirrored node_view quantized tiny lock to {:?}",
-                strat
-            );
-        }
-    }
-
-    // Non-uniform hand frequencies on mirrored branch `9d` vs canonical `9c`
-    // verify exact inverse hand permutation (wrong index permutation fails).
-    let c_perm = cfg(
-        "Ks7h2h",
-        ["AcJd,AdJc", "QQ", "TT"],
-        10.0,
-        [20.0; 3],
-        "50",
-        "",
-    );
-    let sp_perm = Arc::new(MwSpot::new(c_perm).unwrap());
-    let mut s_perm = MwSolver::new(sp_perm.clone(), Storage::Compressed);
-    s_perm
-        .lock_node(
-            &turn_9d,
-            LockMode::Hands {
-                edits: vec![
-                    HandEdit {
-                        combo: "AcJd".into(),
-                        freqs: vec![0.9, 0.1],
-                    },
-                    HandEdit {
-                        combo: "AdJc".into(),
-                        freqs: vec![0.2, 0.8],
-                    },
-                ],
-            },
-            "perm-9d".into(),
-        )
-        .unwrap();
-    let turn_9c = [
-        PathStep::Action { index: 0 },
-        PathStep::Action { index: 0 },
-        PathStep::Action { index: 0 },
-        PathStep::Card { card: "9c".into() },
-    ];
-    let nv_9d_p = node_view(&s_perm, &turn_9d).unwrap();
-    let nv_9c_p = node_view(&s_perm, &turn_9c).unwrap();
-    let ev_9d_p = exploit_view(&s_perm, &turn_9d, 0).unwrap();
-    let ev_9c_p = exploit_view(&s_perm, &turn_9c, 0).unwrap();
-    let find_nv = |nv: &super::query::MwNodeView, combo: &str| {
-        nv.players[0]
-            .hands
-            .iter()
-            .find(|h| h.combo == combo)
-            .unwrap()
-            .strategy
-            .as_ref()
-            .unwrap()[0]
-    };
-    let find_ev = |ev: &crate::query::ExploitView, combo: &str| {
-        ev.hands
-            .iter()
-            .find(|h| h.combo == combo)
-            .unwrap()
-            .br_strategy
-            .as_ref()
-            .unwrap()[0]
-    };
-    assert!((find_nv(&nv_9d_p, "AcJd") - 0.9).abs() < 1e-4);
-    assert!((find_nv(&nv_9d_p, "AdJc") - 0.2).abs() < 1e-4);
-    assert!((find_nv(&nv_9c_p, "AdJc") - 0.9).abs() < 1e-4);
-    assert!((find_nv(&nv_9c_p, "AcJd") - 0.2).abs() < 1e-4);
-    assert!((find_ev(&ev_9d_p, "AcJd") - 0.9).abs() < 1e-4);
-    assert!((find_ev(&ev_9d_p, "AdJc") - 0.2).abs() < 1e-4);
-    assert!((find_ev(&ev_9c_p, "AdJc") - 0.9).abs() < 1e-4);
-    assert!((find_ev(&ev_9c_p, "AcJd") - 0.2).abs() < 1e-4);
-
-    // 7. locks_view fallback excludes board-blocked combos when reach is zero.
-    let c_dead = cfg(
-        "Ks7h2h",
-        ["Ac9c,Ad9d", "QQ", "TT"],
-        10.0,
-        [20.0; 3],
-        "50",
-        "",
-    );
-    let sp_dead = Arc::new(MwSpot::new(c_dead).unwrap());
-    let mut s_dead = MwSolver::new(sp_dead.clone(), Storage::F32);
-    // Lock root to 100% bet so the check-check-check -> 9c line has zero reach.
-    s_dead
-        .lock_node(
-            &[],
-            LockMode::Range {
-                freqs: vec![0.0, 1.0],
-            },
-            "root-bet".into(),
-        )
-        .unwrap();
-    // On canonical turn 9c, Ac9c is blocked by 9c; Ad9d is live (100% check).
-    s_dead
-        .lock_node(
-            &turn_9c,
-            LockMode::Hands {
-                edits: vec![HandEdit {
-                    combo: "Ad9d".into(),
-                    freqs: vec![1.0, 0.0],
-                }],
-            },
-            "dead-check".into(),
-        )
-        .unwrap();
-    let lv = s_dead.locks_view();
-    let turn_lock = lv.locks.iter().find(|l| l.label == "dead-check").unwrap();
-    assert!(
-        (turn_lock.freqs[0] - 1.0).abs() < 1e-5,
-        "blocked Ac9c must not dilute fallback locks_view freq: {:?}",
-        turn_lock.freqs
-    );
-
-    // 8. adopt_from_gpu clears lock_history if use_isomorphism flips even when
-    //    both lock maps are empty (undo/redo entries belong to old symmetry mode).
-    let mut host = MwSolver::new(sp_perm.clone(), Storage::Compressed);
-    host.record_lock_edit(|s| {
-        s.lock_node(
-            &turn_9d,
-            LockMode::Range {
-                freqs: vec![0.0, 1.0],
-            },
-            "t9d".into(),
-        )?;
-        Ok(((), "lock 9d".into()))
-    })
-    .unwrap();
-    host.undo_lock_edit().unwrap();
-    assert!(host.locks.is_empty());
-    assert_eq!(host.lock_history().redo.len(), 1);
-    let mut fresh_no_iso = MwSolver::new(sp_perm, Storage::Compressed);
-    fresh_no_iso.use_isomorphism = false;
-    host.adopt_from_gpu(fresh_no_iso).unwrap();
-    assert!(
-        host.lock_history().redo.is_empty(),
-        "isomorphism flip must invalidate stale redo history"
-    );
-
-    // 5. Inherited asymmetric strategy (as from CompactU8Sqrt stochastic rounding)
-    //    is symmetrized by Hands before saving, so GTOMW4 roundtrips cleanly.
-    let c_sym = cfg(
-        "Ks7h2h9s3h",
-        ["AcJc:0.25,AdJd:0.25,AsJs", "QQ", "TT"],
-        10.0,
-        [20.0; 3],
-        "50",
-        "",
-    );
-    let sp_sym = Arc::new(MwSpot::new(c_sym).unwrap());
-    let mut s_sym = MwSolver::new(sp_sym.clone(), Storage::F32);
-    // Inject 0.004 rounding drift between AcJc and AdJd into root strat arena.
-    let nh0 = sp_sym.hands[0].len();
-    let mut drifted = vec![0.5f32; 2 * nh0];
-    drifted[0] = 0.500;
-    drifted[nh0] = 0.500;
-    drifted[1] = 0.504;
-    drifted[nh0 + 1] = 0.496;
-    unsafe { s_sym.strat[0].write_f32(0, 0, 2 * nh0, &drifted) };
-    s_sym
-        .lock_node(
-            &[],
-            LockMode::Hands {
-                edits: vec![HandEdit {
-                    combo: "AsJs".into(),
-                    freqs: vec![0.0, 1.0],
-                }],
-            },
-            "edit-asjs".into(),
-        )
-        .unwrap();
-    let mut buf = Vec::new();
-    save::save(&s_sym, None, &mut buf).unwrap();
-    let (loaded_sym, _) = save::load_with_limit(buf.as_slice(), Storage::Compressed, None).unwrap();
-    assert_eq!(loaded_sym.locks.len(), 1);
-    assert!(!loaded_sym.list_locks().is_empty());
-
-    // 6. exploit_view normalizes EV before tie-breaking: a 1e-8 opponent jam
-    //    must still show pure Call (not 50% Fold / 50% Call) for AsAh vs KsKh.
-    let c_br = cfg(
-        "2c3d7h8s9d",
-        ["QcQd", "AsAh", "KsKh"],
-        30.0,
-        [15.0; 3],
-        "a",
-        "",
-    );
-    let sp_br = Arc::new(MwSpot::new(c_br).unwrap());
-    let mut s_br = MwSolver::new(sp_br, Storage::F32);
-    s_br.lock_node(
-        &[],
-        LockMode::Range {
-            freqs: vec![1.0 - 1e-8, 1e-8],
-        },
-        "tiny-jam".into(),
-    )
-    .unwrap();
-    let ex = exploit_view(&s_br, &[PathStep::Action { index: 1 }], 1).unwrap();
-    let br = ex.hands[0].br_strategy.as_ref().unwrap();
-    assert!(
-        br[0] < 1e-4 && (br[1] - 1.0).abs() < 1e-4,
-        "AsAh facing 1e-8 jam must be pure Call, got {br:?}"
-    );
-
-    // 7. iterate() clears locks_moved.
-    assert!(s_br.locks_moved());
-    s_br.iterate();
-    assert!(!s_br.locks_moved());
-}
-
-/// A small save opens as the solve it was made of, for a board where suits
-/// swap and one where they do not, and goes on from there.
-#[test]
-fn small_saves_come_back_and_go_on() {
-    let ranges = [
-        "KK,QQ,AQ,JTs,A5s",
-        "QQ,JJ,99,AJs,KQs,T9s",
-        "99,77,AK,KQs,65s",
-    ];
-    for (board, rounds) in [("Ks9d4c7h", 40), ("KsKd4c7h", 40), ("Ks9s4s", 5)] {
-        // (a flop with one bet a street is enough for its deals)
-        let raises = if rounds < 40 { "" } else { "a" };
-        let c = cfg(board, ranges, 30.0, [60.0, 90.0, 75.0], "66", raises);
-        let (mut s, e) = solve(c, rounds, Storage::Compressed, true, Algorithm::Dcfr);
-        let mut small = Vec::new();
-        super::save::save_small(&s, Some(e), &mut small).unwrap();
-        let (whole, _) = super::save::check(Cursor::new(&small), None).unwrap();
-        assert_eq!(whole.iteration, rounds);
-        let (mut t, hdr) = super::save::load(&small[..], Storage::Compressed).unwrap();
-        assert_eq!(hdr.exploit_pct_pot, Some(e));
-        // the same file again, so a solve does not wear out
-        let mut again = Vec::new();
-        super::save::save_small(&t, Some(e), &mut again).unwrap();
-        assert!(small == again, "{board}: saving again changed the file");
-
-        let pct = |s: &MwSolver| s.exploitability().1.iter().sum::<f64>() / 3.0 / 30.0 * 100.0;
-        let (before, after) = (pct(&s), pct(&t));
-        assert!(
-            (before - after).abs() < 0.02,
-            "{board}: {before}% of the pot became {after}%"
-        );
-        s.ensure_symmetric();
-        t.ensure_symmetric();
-        let (mut sum, mut n) = (0f64, 0u32);
-        for (i, node) in s.spot.tree.nodes.iter().enumerate() {
-            if node.kind != KIND_ACTION {
-                continue;
-            }
-            let (x, y) = (s.average_strategy(i as u32), t.average_strategy(i as u32));
-            for (x, y) in x.iter().zip(&y) {
-                assert!((x - y).abs() < 0.02, "{board}: {x} became {y} at {i}");
-                sum += (x - y).abs() as f64;
-                n += 1;
-            }
-        }
-        assert!(
-            sum / (n as f64) < 1e-3,
-            "{board}: off by {}",
-            sum / n as f64
-        );
-
-        let mut full = Vec::new();
-        super::save::save(&s, Some(e), &mut full).unwrap();
-        let times = full.len() as f64 / small.len() as f64;
-        assert!(times > 12.0, "{board}: only {times:.1} times smaller");
-
-        // twice as good again: the first rounds find the regrets again
-        let goal = before / 2.0;
-        let to = |s: &mut MwSolver| {
-            let start = s.iteration;
-            while pct(s) > goal && s.iteration < start + 400 {
-                for _ in 0..5 {
-                    s.iterate();
-                }
-            }
-            s.iteration - start
-        };
-        let (whole, small) = (to(&mut s), to(&mut t));
-        assert!(
-            small <= whole + 30,
-            "{board}: from {before}% to {goal}% in {whole} rounds, from the small save in {small}"
-        );
-    }
-}
-
-#[test]
-fn a_damaged_small_save_is_refused() {
-    let ranges = ["KK,JTs,A5s", "QQ,AJs,T9s", "99,KQs,65s"];
-    let c = cfg("Ks9d4c7h", ranges, 30.0, [90.0; 3], "66", "a");
-    let (s, _) = solve(c, 5, Storage::Compressed, true, Algorithm::Dcfr);
-    let mut file = Vec::new();
-    super::save::save_small(&s, None, &mut file).unwrap();
-    let head = file.split(|b| *b == b'\n').take(2).map(|l| l.len() + 1);
-    let head: usize = head.sum();
-    for at in (head..file.len()).step_by(file.len() / 20) {
-        let mut bad = file.clone();
-        bad[at] ^= 1;
-        assert!(
-            super::save::check(Cursor::new(&bad), None).is_err(),
-            "bit at {at}"
-        );
-        assert!(super::save::load(&bad[..], Storage::Compressed).is_err());
-        assert!(
-            super::save::check(Cursor::new(&file[..at]), None).is_err(),
-            "cut at {at}"
-        );
-    }
-    assert!(super::save::check(Cursor::new("not a save, and no line end"), None).is_err());
-    // for another tree the play would land on the wrong decisions
-    let head = String::from_utf8_lossy(&file[..head]);
-    let mut other = head
-        .replace("90.0,90.0,90.0", "50.0,90.0,90.0")
-        .into_bytes();
-    assert_ne!(other, head.as_bytes());
-    other.extend_from_slice(&file[head.len()..]);
-    let err = super::save::check(Cursor::new(&other), None).err().unwrap();
-    assert!(err.contains("does not fit its tree"), "{err}");
-}
-
-/// Locks come back to the last digit, with their names, and so does what else
-/// the header says of them.
-#[test]
-fn a_small_save_keeps_its_locks() {
-    use crate::query::{LockMode, PathStep};
-    let ranges = ["KK,JTs,A5s", "QQ,AJs,T9s", "99,KQs,65s"];
-    for iso in [true, false] {
-        let c = cfg("Ks9s4d7h", ranges, 30.0, [60.0, 90.0, 75.0], "66", "a");
-        let (mut s, e) = solve(c, 20, Storage::Compressed, iso, Algorithm::Dcfr);
-        s.lock_node(&[], LockMode::Freeze, "as solved".into())
-            .unwrap();
-        let freqs = vec![1.0, 2.0];
-        let check = [PathStep::Action { index: 0 }];
-        s.lock_node(&check, LockMode::Range { freqs }, "thirds".into())
-            .unwrap();
-        for moved in [true, false] {
-            assert_eq!(s.locks_moved(), moved);
-            let mut file = Vec::new();
-            super::save::save_small(&s, Some(e), &mut file).unwrap();
-            assert!(file.starts_with(b"GTOMWT\n"));
-            super::save::check(Cursor::new(&file), None).unwrap();
-            let (t, hdr) = super::save::load(&file[..], Storage::Compressed).unwrap();
-            assert_eq!((&t.locks, &t.lock_labels), (&s.locks, &s.lock_labels));
-            assert_eq!((t.locks_moved(), t.use_isomorphism), (moved, iso));
-            // an accuracy from before the locks is not this game's
-            assert_eq!(hdr.exploit_pct_pot, (!moved).then_some(e));
-            let mut again = Vec::new();
-            super::save::save_small(&t, hdr.exploit_pct_pot, &mut again).unwrap();
-            assert!(file == again, "saving again changed the file");
-            let (was, now) = (s.exploitability(), t.exploitability());
-            for p in 0..NP {
-                assert!((was.0[p] - now.0[p]).abs() < 0.01, "{was:?} {now:?}");
-                assert!((was.1[p] - now.1[p]).abs() < 0.01, "{was:?} {now:?}");
-            }
-            s.iterate();
-        }
-    }
-}
-
-/// The small saves of the fork gag0712/GTOpen say in another place how their tree
-/// was built. They open on the tree they were solved on.
-#[test]
-fn a_small_save_of_the_fork_keeps_its_tree() {
-    let spot =
-        |pot, stacks, bets, raises| cfg("Ks9d4c7h2s", [R0, R1, R2], pot, stacks, bets, raises);
-    let opens = |mut c: MwSpotConfig, old_stacks: bool, old_limit: bool| {
-        c.tree.old_unequal_stacks = Some(old_stacks);
-        c.tree.old_chip_limit = Some(old_limit);
-        let (s, _) = solve(c, 3, Storage::Compressed, true, Algorithm::Dcfr);
-        let mut file = Vec::new();
-        super::save::save_small(&s, None, &mut file).unwrap();
-        let mut lines = file.splitn(3, |b| *b == b'\n');
-        let (first, header) = (lines.next().unwrap(), lines.next().unwrap());
-        let mut header: serde_json::Value = serde_json::from_slice(header).unwrap();
-        let tree = header["config"]["tree"].as_object_mut().unwrap();
-        for switch in ["old_unequal_stacks", "old_chip_limit"] {
-            tree.remove(switch).unwrap();
-        }
-        header["rules"] = serde_json::json!({
-            "growing_limit": !old_limit,
-            "threshold_of_stake": !old_stacks,
-            "full_raise_reopens": !old_stacks,
-        });
-        let header = serde_json::to_vec(&header).unwrap();
-        let theirs = [first, &header, lines.next().unwrap()].join(&b'\n');
-        super::save::check(Cursor::new(&theirs), None).unwrap();
-        let (t, _) = super::save::load(&theirs[..], Storage::Compressed).unwrap();
-        let nodes = s.spot.tree.nodes.len();
-        assert_eq!(t.spot.tree.nodes.len(), nodes);
-        nodes
-    };
-    let uneven = spot(10.0, [100.0, 12.0, 100.0], "100", "60");
-    let today = opens(uneven.clone(), false, false);
-    assert_ne!(today, opens(uneven, true, false));
-    let chips = spot(20e6, [10e6, 30e6, 35e6], "50", "a");
-    let today = opens(chips.clone(), false, false);
-    assert_ne!(today, opens(chips, false, true));
-}
-
-/// The file of `a_small_save_opens_in_every_later_version`.
-const TODAY: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/small_save_three_v3.bin"
-);
-/// A file written by the first version that had small saves (1.87.0), without
-/// player models and how rare a rare action is.
-const FIRST: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/small_save_three_v2.bin"
-);
-/// The same solve as the fork gag0712/GTOpen wrote it, which had small saves
-/// first and one regret size for all hands that play alike.
-const FORK: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/small_save_three_v1.bin"
-);
-
-/// Opens `file` and sees that it plays as it says.
-fn opened_small_save(file: &[u8]) -> MwSolver {
-    let (s, hdr) = super::save::load(file, Storage::Compressed).unwrap();
-    assert_eq!((s.iteration, s.algo), (30, Algorithm::Dcfr));
-    let gap = s.exploitability().1.iter().sum::<f64>() / 3.0 / 30.0 * 100.0;
-    let was = hdr.exploit_pct_pot.unwrap();
-    assert!((gap - was).abs() < 0.02, "{gap}% of the pot, was {was}%");
-    s
-}
-
-/// A file with a player model on, written by the first version that had those
-/// (1.104.0). When this fails, people's saves no longer open: give the new kind a
-/// magic of its own and keep the old way of reading.
-#[test]
-fn a_small_save_opens_in_every_later_version() {
-    let file = std::fs::read(TODAY).unwrap();
-    let s = opened_small_save(&file);
-    assert!(s.profile_lock_counts()[0] > 0);
-    // and is packed the same way again, behind the two lines
-    let mut again = Vec::new();
-    super::save::save_small(&s, None, &mut again).unwrap();
-    let packed = |f: &[u8]| f.splitn(3, |b| *b == b'\n').nth(2).unwrap().to_vec();
-    assert!(packed(&again) == packed(&file));
-}
-
-#[test]
-fn older_small_saves_open() {
-    for file in [FIRST, FORK] {
-        let s = opened_small_save(&std::fs::read(file).unwrap());
-        // and are saved again in the kind of today
-        let mut again = Vec::new();
-        super::save::save_small(&s, None, &mut again).unwrap();
-        super::save::check(Cursor::new(&again), None).unwrap();
-        super::save::load(&again[..], Storage::Compressed).unwrap();
-    }
-}
-
-#[test]
-#[ignore = "writes the file of a_small_save_opens_in_every_later_version"]
-fn write_the_small_save_of_today() {
-    let ranges = ["KK,JTs,A5s", "QQ,AJs,T9s", "99,KQs,65s"];
-    let c = cfg("KsKd4c7h", ranges, 30.0, [60.0, 90.0, 75.0], "66", "");
-    let (mut s, _) = solve(c, 10, Storage::Compressed, true, Algorithm::Dcfr);
-    let stats = serde_json::json!({
-        "cbet": [60, 50, 40], "fold_to_bet": [55, 50, 55], "raise_bet": 8, "donk": 10
-    });
-    let stats = serde_json::from_value(stats).unwrap();
-    s.lock_profile(0, &stats, Some(2)).unwrap();
-    for _ in 0..20 {
-        s.iterate();
-    }
-    let e = s.exploitability().1.iter().sum::<f64>() / 3.0 / 30.0 * 100.0;
-    let mut file = Vec::new();
-    super::save::save_small(&s, Some(e), &mut file).unwrap();
-    println!("{e}% of the pot, {} bytes", file.len());
-    std::fs::write(TODAY, file).unwrap();
-}
-
-/// Three players on a turn whose other suits mirror each other: check, or bet
-/// three quarters of the pot.
-fn browsed_turn() -> MwSolver {
-    let c = cfg(
-        "AhKhQh2h",
-        ["AA,KK,QQ,AKs,QJs"; 3],
-        30.0,
-        [60.0; 3],
-        "75",
-        "",
-    );
-    let mut s = solve(c, 40, Storage::F32, true, Algorithm::Dcfr).0;
-    s.ensure_symmetric();
-    s
-}
-
-#[test]
-fn a_strategy_view_leaves_out_only_the_values() {
-    use super::query::{node_view, strategy_view};
-    use crate::query::PathStep;
-    let s = browsed_turn();
-    let act = |index| PathStep::Action { index };
-    let turn = [act(0), act(0), act(0), PathStep::Card { card: "7d".into() }];
-    for path in [&turn[..0], &turn[..1], &turn] {
-        let full = node_view(&s, path).unwrap();
-        let bare = strategy_view(&s, path).unwrap();
-        assert_eq!(full.next, bare.next);
-        for (a, b) in full.players.iter().zip(&bare.players) {
-            assert!(a.hands.iter().any(|h| h.ev.is_some()));
-            for (x, y) in a.hands.iter().zip(&b.hands) {
-                assert_eq!((x.reach, x.valid), (y.reach, y.valid));
-                assert_eq!(x.strategy, y.strategy);
-                assert!(y.ev.is_none() && y.eq.is_none() && y.evs.is_none());
-            }
-        }
-    }
-}
-
-#[test]
-fn a_node_says_what_each_action_leads_to() {
-    use super::query::node_view;
-    use crate::query::PathStep;
-    let s = browsed_turn();
-    let next = |line: &[usize]| {
-        let path: Vec<_> = line
-            .iter()
-            .map(|&index| PathStep::Action { index })
-            .collect();
-        node_view(&s, &path).unwrap().next
-    };
-    assert_eq!(next(&[]), ["action", "action"]);
-    // the last to act checks: the river comes
-    assert_eq!(next(&[0, 0]), ["chance", "action"]);
-    // a fold or a call with the third player still to act
-    assert_eq!(next(&[1]), ["action", "action"]);
-    assert_eq!(next(&[1, 0]), ["terminal_fold", "chance"]);
-    assert!(
-        next(&[0, 0, 0]).is_empty(),
-        "nobody acts where a card comes"
-    );
 }

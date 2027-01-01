@@ -28,7 +28,7 @@ pub(crate) fn warm_enabled() -> bool {
 /// and every such pair tested took fewer rounds warm. At twice the size 20
 /// of 21 did, at three times 12 of 14, and a size five times the other was
 /// no head start at all, so further apart than this a solve starts cold.
-pub(crate) const WARM_REACH: f64 = 2.0;
+const WARM_REACH: f64 = 2.0;
 
 /// What a size comparison keeps of a board's finished solves, so that the
 /// next size starts from a neighbour's solve and not from nothing
@@ -191,7 +191,7 @@ const MAX_SIZES: usize = 12;
 const MAX_REFINE: usize = 8;
 
 /// Root street index (0 flop, 1 turn, 2 river) of a checked board.
-pub(crate) fn street_of(board: &str) -> usize {
+fn street_of(board: &str) -> usize {
     solver::cards::parse_cards(board)
         .map(|c| c.len().clamp(3, 5) - 3)
         .unwrap_or(0)
@@ -283,6 +283,8 @@ fn sweep_json(
     boards: &[BoardSweep],
     complete: bool,
 ) -> serde_json::Value {
+    let points = rows.iter().filter_map(|row| row["points"].as_array());
+    let on_cpu = points.flatten().map(|point| point["engine"] == "cpu");
     serde_json::json!({
         "name": req.name,
         "kind": "sweep",
@@ -298,6 +300,7 @@ fn sweep_json(
         "complete": complete,
         "lines": false,
         "variants": variants.iter().map(|v| serde_json::json!({"size": v.size, "name": v.req.name})).collect::<Vec<_>>(),
+        "cpu_because": cpu_because(on_cpu),
         "flops": rows,
         "summary": size_sweep::summarize(grid, boards),
     })
@@ -413,25 +416,17 @@ pub(crate) fn start(
             });
         }
     }
-    let own_lines_dir = report_lines_dir(&req.name).map_err(bad_request)?;
-    let variant_names: Vec<String> = variants.iter().map(|v| v.req.name.clone()).collect();
-    claim_report_with_variants(&state, &req.name, flops.len(), variant_names)?;
+    let own_lines = report_lines_dir(&req.name).map_err(bad_request)?;
+    let names = variants.iter().map(|v| v.req.name.clone()).collect();
+    // (first: a run that is refused leaves the old reports whole)
+    claim_report_with_variants(&state, &req.name, flops.len(), names)?;
     // a sweep's own name holds no line summaries; a re-run must not inherit
     // boards from an older run of any of its variants, nor the variants of
     // sizes (and maybe a spot) that only the older run had
-    let _ = std::fs::remove_dir_all(&own_lines_dir);
+    let _ = std::fs::remove_dir_all(own_lines);
     delete_variants(&path);
     for v in &variants {
-        let _ = std::fs::remove_dir_all(&v.lines_dir);
-        if let Err(e) = std::fs::create_dir_all(&v.lines_dir) {
-            {
-                let mut r = lock_unpoisoned(&state.report);
-                r.running = false;
-                r.variants.clear();
-            }
-            crate::report_queue::start_next(&state);
-            return Err(bad_request(e.to_string()));
-        }
+        empty_dir(&state, &v.lines_dir)?;
     }
     let solves_per_board = grid.len() + spec.refine;
     let app = state.clone();
@@ -500,8 +495,8 @@ fn run(
     };
     // claim the files up front (empty partials), like report_run
     let _ = write_all(&rows, &boards, variants, false);
-    let storage = storage_policy();
-    let cap_mb = mem_cap_beside_mb();
+    let storage = batch_storage_policy();
+    let cap_mb = mem_cap_mb();
     let mut carry = Carry::default();
     let stop = &app.report_stop;
     let status = |i: usize, board: &str, step: String| {
@@ -607,10 +602,10 @@ fn run(
         let _ = write_all(&rows, &boards, variants, false);
     }
     let done = rows.len();
-    if let Err(e) = write_all(&rows, &boards, variants, err.is_empty() && !stopped) {
-        if err.is_empty() {
-            err = e;
-        }
+    if let Err(e) = write_all(&rows, &boards, variants, err.is_empty() && !stopped)
+        && err.is_empty()
+    {
+        err = e;
     }
     if !err.is_empty() {
         mark_report_failed(path, &err);

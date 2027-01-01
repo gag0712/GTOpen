@@ -127,8 +127,8 @@ fn no_usable_card_has_a_plain_reason() {
         (PfCard::NoEngine, "unsupported", "has no GPU support"),
         (PfCard::Off, "off", "switched off"),
         (PfCard::Missing, "none", &format!("no {CARDS} GPU found")),
-        (PfCard::NoLibrary, "no_library", "NVRTC library"),
         (refused, "refused", "this AMD card failed the check"),
+        (PfCard::NoLibrary, "no_library", "NVRTC library"),
     ] {
         let plan = pf_engine_plan_on(&card, 100.0, 50_000, 300.0, NO_LARGE);
         assert_eq!((plan.engine, plan.card), ("cpu", name));
@@ -186,6 +186,11 @@ async fn estimate_and_status_report_the_same_plan() {
     let est = pf_estimate(Json(cfg.clone())).await.unwrap().0;
     let eq = Arc::new(solver::preflop::equity::EquityTable::build(1000));
     let mut built = solver::preflop::PreflopSolver::new(cfg, eq).unwrap();
+    // (the estimate is of a new game)
+    let model = PfBuildOptions::default();
+    built
+        .set_multiway_equity_model(model.model().unwrap())
+        .unwrap();
     let size = PfSize::of(&built);
     let mut status = PreflopStatus {
         state: "idle".into(),
@@ -221,8 +226,14 @@ async fn estimate_and_status_report_the_same_plan() {
         assert!(plan["engine"] == "gpu" || plan["engine"] == "cpu", "{plan}");
         assert!(plan["ram_mb"].as_f64().unwrap() > est["arena_mb"].as_f64().unwrap());
     }
+    // (how much is free is asked each time, and moves meanwhile on a Mac)
+    let said = [&est, &status].map(|reply| {
+        let mut plan = reply["plan"].clone();
+        plan.as_object_mut().unwrap().remove("gpu_free_mb").unwrap();
+        plan
+    });
     assert_eq!(
-        est["plan"], status["plan"],
+        said[0], said[1],
         "the estimate before the build and the built game agree"
     );
     assert!(

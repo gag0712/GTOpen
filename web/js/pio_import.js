@@ -1,6 +1,5 @@
 // SETUP's way in for a PioSOLVER tree: a window to paste one or to open its
-// .txt file, and a line under the ranges whose link has in its tip what
-// GTOpen does otherwise (the owner wants such notes behind a link, not in a box).
+// .txt file, and the notes under the ranges on what GTOpen does otherwise.
 // Reading the tree is pio_tree.js.
 import { readPioTree, pioTreeLine } from './pio_tree.js';
 
@@ -13,7 +12,7 @@ export function pioImport({ apply, parseRange, panel, toast }) {
   dialog.setAttribute('aria-labelledby', 'pio-title');
   dialog.innerHTML = `
     <h2 id="pio-title">Open a PioSOLVER tree</h2>
-    <p id="pio-help">Copy the tree’s settings in PioSOLVER and paste them here, or open the .txt file they were saved in. Ranges, board, pot, stacks, rake and bet sizes go into Setup.</p>
+    <p id="pio-help">Copy the tree’s settings on PioSOLVER’s tree building page and paste them here, or open the .txt file they were saved in. Ranges, board, pot, stacks, rake and bet sizes go into Setup.</p>
     <textarea aria-label="PioSOLVER tree" aria-describedby="pio-help pio-error" spellcheck="false" autofocus placeholder="#Range0#AA,KK,AKs…&#10;#Range1#QQ,JJ,AQs…&#10;#Board#Qs Jh 2h&#10;#Pot#40&#10;…"></textarea>
     <p id="pio-error" class="bs-error" role="alert" hidden></p>
     <div class="btn-row">
@@ -28,20 +27,19 @@ export function pioImport({ apply, parseRange, panel, toast }) {
   const error = dialog.querySelector('#pio-error');
   const on = (name, run) => dialog.querySelector(`[data-pio="${name}"]`).addEventListener('click', run);
 
-  // the tree is for two players, and so are its notes
   const notes = document.createElement('div');
-  notes.className = 'pio-notes only-2';
+  notes.className = 'pio-notes';
   notes.hidden = true;
   panel.appendChild(notes);
 
   function complain(text) {
     error.textContent = text;
     error.hidden = !text;
-    box.setAttribute('aria-invalid', String(!!text));
+    box.toggleAttribute('aria-invalid', !!text);
   }
 
   /** Read a tree and put it into SETUP; false with the reason in the window
-   *  when that does not work. */
+   *  when it cannot be read. */
   async function take(text) {
     let read;
     try {
@@ -49,37 +47,31 @@ export function pioImport({ apply, parseRange, panel, toast }) {
       // both ranges before anything in SETUP changes: half a tree there would
       // pass for the whole one
       for (const [range, who] of [[read.spot.range_oop, 'out of position'], [read.spot.range_ip, 'in position']]) {
-        await parseRange(range).catch(e => {
-          // only a refusal is about the range: with no answer the tree is fine
-          throw e.status === 400 ? new Error(`The range of the player ${who} could not be read: ${e.detail}`) : e;
-        });
+        await parseRange(range).catch(e => { throw new Error(`The range of the player ${who} could not be read: ${e.message.replace(/^\d{3} \u2014 /, '')}`); });
       }
-      await apply(read.spot);
     } catch (e) {
       show(text);
       complain(e.message);
       return false;
     }
     dialog.close();
-    const line = pioTreeLine(read.spot), more = read.notes.length;
+    await apply(read.spot);
+    const line = pioTreeLine(read.spot);
+    notes.replaceChildren();
     const head = document.createElement('p');
-    head.append(`From PioSOLVER: ${line}`);
-    if (more) {
-      const link = document.createElement('button');
-      link.type = 'button';
-      link.className = 'model-evidence-link';
-      link.textContent = more === 1 ? '1 difference' : `${more} differences`;
-      link.dataset.tip = `Not the same as in PioSOLVER:\n${read.notes.map(note => `\u2022 ${note}`).join('\n')}`;
-      link.setAttribute('data-tip-click', '');
-      head.append(' \u00b7 ', link);
+    head.textContent = `From PioSOLVER: ${line}.${read.notes.length ? ' What is not the same here:' : ''}`;
+    notes.append(head);
+    if (read.notes.length) {
+      const list = document.createElement('ul');
+      for (const note of read.notes) {
+        const li = document.createElement('li');
+        li.textContent = note;
+        list.append(li);
+      }
+      notes.append(list);
     }
-    // the one note that asks for something stays in sight
-    const todo = document.createElement('p');
-    todo.className = 'pio-missing';
-    todo.textContent = read.missing;
-    notes.replaceChildren(head, ...(read.missing ? [todo] : []));
     notes.hidden = false;
-    toast(`PioSOLVER tree opened: ${line}`);
+    toast(`PioSOLVER tree opened: ${line}${read.notes.length ? ' \u00b7 what is not the same here is under the ranges' : ''}`);
     return true;
   }
 
@@ -91,7 +83,7 @@ export function pioImport({ apply, parseRange, panel, toast }) {
   }
 
   box.addEventListener('input', () => complain(''));
-  on('open', () => (box.value.trim() ? take(box.value) : complain('Paste a tree first.')));
+  on('open', () => { if (box.value.trim()) take(box.value); else complain('Paste a tree first.'); });
   on('cancel', () => dialog.close());
   on('file', () => file.click());
   file.addEventListener('change', async () => {
@@ -99,10 +91,8 @@ export function pioImport({ apply, parseRange, panel, toast }) {
     file.value = '';
     if (!picked) return;
     // a script PioSOLVER wrote is a few megabytes at most
-    if (picked.size > 50e6) return complain('That file is too large to be a PioSOLVER tree.');
-    const text = await picked.text().catch(() => null);
-    if (text == null) complain('That file could not be read.');
-    else await take(text);
+    if (picked.size > 50e6) complain('That file is too large to be a PioSOLVER tree.');
+    else await take(await picked.text());
   });
 
   return { show: () => show(), take, hideNotes: () => { notes.hidden = true; } };

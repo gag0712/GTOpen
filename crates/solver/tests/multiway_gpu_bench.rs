@@ -8,6 +8,9 @@
 //! MW_BENCH_POOL=N takes the first N examples the pool generator would draw
 //! (mix 4) for a card cap of MW_BENCH_CAP_GB (default 8) instead of the named
 //! boards. MW_BENCH_ROUNDS (default 60) rounds are run each way.
+//!
+//! `bench_mw_profile` says what each kernel takes of a round and of a check, on the
+//! flop MW_BENCH_BOARD (default 7c7d7h).
 
 use std::{sync::Arc, time::Instant};
 

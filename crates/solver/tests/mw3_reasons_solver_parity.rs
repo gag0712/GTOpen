@@ -1,6 +1,8 @@
 //! Three players after the flop on the processor, to the last bit: however the
 //! solver shares the work out, it has to end with the numbers of `Plain`, which
 //! goes through a tree on one thread, branch by branch, and leaves none out.
+//! From the original GTOpen (pull request 650); a tree that begins after a fold
+//! and the reasons for one hand are this program's own.
 
 use std::{ops::Range, sync::Arc};
 
@@ -10,7 +12,7 @@ use solver::{
     multiway::{
         eval::*, query::exploit_view, solver::Dealt, tree::*, MwSolver, MwSpot, MwSpotConfig,
     },
-    query::{LockMode, PathStep},
+    query::{LockMode, PathStep, PostflopStats},
     store::{quantize_i16, quantize_i16_unbiased, quantize_u16_unbiased, ArenaBuf, Storage, Store},
     tree::{parse_sizes, SENTINEL},
 };
@@ -19,6 +21,11 @@ type Reach = [Vec<f32>; NP];
 /// Whose values a walk finds, whether that player plays the best it can, and how
 /// it learns, if it does. Where nobody learns all others play their averages.
 type By = (usize, bool, Option<Discounts>);
+
+/// Whether player `p` is in where the tree begins.
+fn plays(spot: &MwSpot, p: usize) -> bool {
+    spot.tree.nodes[0].live & (1 << p) != 0
+}
 
 struct Plain(MwSolver);
 
@@ -130,14 +137,20 @@ impl Plain {
     fn round(&mut self) {
         let (start, s) = (self.0.spot.weights.clone(), &mut self.0);
         s.iteration += 1;
-        let disc = Discounts::multiway(s.algo, s.spot.board.len(), s.iteration, 0);
+        let disc = Discounts::for_solve(s.algo, s.spot.board.len(), s.iteration);
+        let spot = s.spot.clone();
         let mut learn = |p| self.walk(0, &start, Dealt::default(), (p, false, Some(disc)));
-        (0..NP).for_each(|p| drop(learn(p)));
+        (0..NP)
+            .filter(|&p| plays(&spot, p))
+            .for_each(|p| drop(learn(p)));
     }
 
     fn exploitability(&mut self) -> ([f64; NP], [f64; NP]) {
         let spot = self.0.spot.clone();
         let mut ev = |p: usize, best| {
+            if !plays(&spot, p) {
+                return 0.0;
+            }
             let vals = self.walk(0, &spot.weights, Dealt::default(), (p, best, None));
             let of = |i: usize| spot.weights[p][i] as f64 * vals[i] as f64;
             (0..vals.len()).map(of).sum::<f64>() / spot.root_triple_mass()
@@ -204,33 +217,55 @@ fn learned(s: &MwSolver) -> Vec<Vec<u64>> {
     all.collect()
 }
 
-/// The values of the second player's hands, exploit view (exercising
-/// `best_and_solved_values`), then the WHY split of the first decision, worked
-/// out in steps of `turn` cards.
+/// The values of a player's hands, exploit view (`best_and_played`), then the
+/// WHY split of the first decision for every hand and for two hands alone,
+/// worked out in steps of `turn` cards.
 fn shown(s: &MwSolver, turn: usize) -> String {
     let w = [0, 1, 2].map(|p| &s.spot.weights[p][..]);
-    let values = [true, false].map(|best| s.node_values(0, 1, w, Dealt::default(), best));
-    let exploit = exploit_view(s, &[], 1).unwrap();
-    let plan = s.reasons_plan(&[], None, None).unwrap();
+    let p = (1..NP).find(|&p| plays(&s.spot, p)).unwrap();
+    let values = [true, false].map(|best| s.node_values(0, p, w, Dealt::default(), best));
+    let exploit = exploit_view(s, &[], p).unwrap();
     let kinds = |p: usize| (0..s.spot.hands[p].len() as u16).map(|i| i / 3).collect();
-    let mut acc = s.reasons_acc(&plan, &[0, 1, 2].map(kinds)).unwrap();
-    for from in (0..plan.len()).step_by(turn) {
-        s.reasons_step(&plan, from..(from + turn).min(plan.len()), &mut acc);
+    let labels = [0, 1, 2].map(kinds);
+    let why = |hand: Option<usize>| {
+        let mut plan = s.reasons_plan(&[], None, None).unwrap();
+        if let Some(hand) = hand {
+            plan = plan.for_hand(hand);
+        }
+        let mut acc = s.reasons_acc(&plan);
+        for from in (0..plan.len()).step_by(turn) {
+            s.reasons_step(&plan, from..(from + turn).min(plan.len()), &mut acc);
+        }
+        s.reasons_finish(&plan, acc, &labels).unwrap()
+    };
+    let last = s.spot.hands[s.spot.tree.nodes[0].player as usize].len() - 1;
+    let whole = why(None);
+    for hand in [0, last] {
+        let alone = format!("{:?}", why(Some(hand)).hands[0]);
+        assert_eq!(alone, format!("{:?}", whole.hands[hand]), "one hand alone");
     }
-    format!("{values:?} {exploit:?} {:?}", s.reasons_finish(&plan, acc))
+    format!("{values:?} {exploit:?} {whole:?}")
+}
+
+/// Back to before the first round.
+fn forget(s: &mut MwSolver) {
+    let preds = s.preds.iter_mut().flat_map(|preds| preds.iter_mut());
+    let all = s.regrets.iter_mut().chain(&mut s.strat).chain(preds);
+    all.for_each(Store::clear);
+    s.iteration = 0;
 }
 
 /// `how`: 16 bits (c), PCFR+ (p), CFR+ (r), no suit twins (n), a lock at the
 /// first decision (l), a zero-frequency action lock forcing `fade` (z), a model
 /// of the last player's play (m).
-fn open(config: &MwSpotConfig, how: &str) -> MwSolver {
+fn open(spot: &Arc<MwSpot>, how: &str) -> MwSolver {
     let storage = [Storage::F32, Storage::Compressed][how.contains('c') as usize];
-    let mut s = MwSolver::new(Arc::new(MwSpot::new(config.clone()).unwrap()), storage);
+    let mut s = MwSolver::new(spot.clone(), storage);
     s.use_isomorphism = !how.contains('n');
     if how.contains('p') {
         s.algo = Algorithm::PcfrPlus;
         s.iterate(); // makes room for what this one needs
-        s.reset_arenas();
+        forget(&mut s);
     } else if how.contains('r') {
         s.algo = Algorithm::CfrPlus;
     }
@@ -248,18 +283,22 @@ fn open(config: &MwSpotConfig, how: &str) -> MwSolver {
     if how.contains('m') {
         s.iterate();
         let model = r#"{"cbet": [40, 35, 30], "fold_to_bet": [15, 18, 20], "bet_size": "min"}"#;
-        let model = serde_json::from_str(model).unwrap();
+        let model: PostflopStats = serde_json::from_str(model).unwrap();
         s.lock_profile(2, &model, None).unwrap();
     }
     s
 }
 
 fn check(config: MwSpotConfig, how: &str, rounds: u32) {
-    let mut plain = Plain(open(&config, how));
+    check_spot(Arc::new(MwSpot::new(config).unwrap()), how, rounds);
+}
+
+fn check_spot(spot: Arc<MwSpot>, how: &str, rounds: u32) {
+    let mut plain = Plain(open(&spot, how));
     (0..rounds).for_each(|_| plain.round());
     let (learns, checked) = (learned(&plain.0), plain.exploitability());
     let solve = |threads: usize| {
-        let mut s = open(&config, how);
+        let mut s = open(&spot, how);
         (0..rounds).for_each(|_| s.iterate());
         assert!(learned(&s) == learns, "[{how}] on {threads} threads");
         assert_eq!(s.exploitability(), checked, "[{how}] on {threads} threads");
@@ -267,7 +306,10 @@ fn check(config: MwSpotConfig, how: &str, rounds: u32) {
         (learned(&s), shown(&s, 3 * threads + 1))
     };
     let mut seen = vec![solve(0)]; // from outside of any pool, as the server does it
-    for threads in [1, 4, 8] {
+
+    // (no more than this computer is told to use, `RAYON_NUM_THREADS`)
+    let most = rayon::current_num_threads();
+    for threads in [1, 4, 8].map(|n| most.min(n)) {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
         seen.push(pool.build().unwrap().install(|| solve(threads)));
     }
@@ -300,6 +342,23 @@ fn rivers() {
     let icm = r#"{"payouts": [40, 25, 15], "others": [15]}"#;
     prizes.tree.icm = serde_json::from_str(icm).unwrap();
     check(prizes, "cz", 4);
+}
+
+/// Solving on from a decision behind a fold (`MwSolver::branch_at`): one of the
+/// three is out where the tree begins, and learns nothing.
+#[test]
+fn after_a_fold() {
+    let act = |index| PathStep::Action { index };
+    for (board, bets) in [("Ks9d4c7h2s", "50 100"), ("Ks9d4c7h", "60")] {
+        let whole = spot(board, [60.0, 40.0, 25.0], bets, "a");
+        let mut s = open(&Arc::new(MwSpot::new(whole).unwrap()), "");
+        (0..3).for_each(|_| s.iterate());
+        let branch = s.branch_at(&[act(1), act(0)]).unwrap();
+        let after = Arc::new(branch.spot(None, None).unwrap());
+        assert!(!plays(&after, 1) && plays(&after, 2));
+        check_spot(after.clone(), "", 5);
+        check_spot(after, "c", 5);
+    }
 }
 
 #[test]
@@ -337,7 +396,7 @@ fn a_flop() {
     let mut sym = spot("Kh9h4c", [15.0; 3], "60", "");
     sym.ranges = ["AA,QJs", "QQ,JTs", "77,A9s"].map(String::from);
     sym.tree.sizing[1..].fill_with(Default::default);
-    let mut s = open(&sym, "c");
+    let mut s = open(&Arc::new(MwSpot::new(sym.clone()).unwrap()), "c");
     assert!(s.spot.suit_perms.len() > 1, "flop must have suit symmetry");
     for _ in 0..4 {
         s.iterate();

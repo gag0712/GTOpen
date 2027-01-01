@@ -8,7 +8,7 @@ use solver::preflop::{
     equity::EquityTable,
     estimate_tree,
     gpu::{minimum_need_mb, minimum_need_of, policy_need_mb, tree_need_mb},
-    PreflopConfig, PreflopSolver,
+    three_way, PreflopConfig, PreflopSolver,
 };
 
 fn games() -> Vec<serde_json::Value> {
@@ -19,6 +19,11 @@ fn games() -> Vec<serde_json::Value> {
         serde_json::json!({"positions": six, "stack": 100.0, "posts": [0, 0, 0, 0, 0.5, 1],
             "limp": false, "open_raises": [2.5], "raise_mults": [3.0], "max_raises": 4, "add_allin": false,
             "rake_pct": 5.0, "rake_cap": 3.0, "realization": "leafnet", "leaf_net": "v3", "card_removal": true}),
+        // folded cards as well: then the card also holds where each seat folded
+        serde_json::json!({"positions": six, "stack": 100.0, "posts": [0, 0, 0, 0, 0.5, 1],
+            "limp": false, "open_raises": [2.5], "raise_mults": [3.0], "max_raises": 3, "add_allin": false,
+            "rake_pct": 5.0, "rake_cap": 3.0, "realization": "leafnet", "leaf_net": "v4", "leaf_net_3p": "v1",
+            "card_removal": true, "folded_cards": true}),
         // limps, two open sizes and the all-in option: all-in terminals have no flop to learn
         serde_json::json!({"positions": six, "stack": 100.0, "posts": [0, 0, 0, 0, 0.5, 1],
             "limp": true, "open_raises": [2.5, 4.0], "raise_mults": [3.0], "max_raises": 2, "add_allin": true,
@@ -57,7 +62,9 @@ fn the_estimate_before_a_build_matches_the_built_game() {
         let cfg: PreflopConfig = serde_json::from_value(game.clone()).unwrap();
         let est = estimate_tree(&cfg).unwrap();
         let before = minimum_need_of(&cfg, &est);
-        let s = PreflopSolver::new(cfg, eq.clone()).unwrap();
+        let mut s = PreflopSolver::new(cfg, eq.clone()).unwrap();
+        // pots of three as a new game has them
+        s.set_multiway_equity_model(three_way::MODEL).unwrap();
         assert_eq!(est.nodes as usize, s.nodes.len(), "{game}");
         let built = minimum_need_mb(&s);
         assert!(
@@ -90,7 +97,7 @@ fn the_estimate_before_a_build_matches_the_built_game() {
 fn a_locked_node_adds_to_the_need() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../cache/preflop_eq169.bin");
     let eq = Arc::new(EquityTable::load_or_build(path, 20000));
-    let cfg: PreflopConfig = serde_json::from_value(games().remove(4)).unwrap();
+    let cfg: PreflopConfig = serde_json::from_value(games().remove(5)).unwrap();
     let mut s = PreflopSolver::new(cfg, eq).unwrap();
     assert_eq!(s.n, 2, "the heads-up game");
     let (tree, fresh) = (tree_need_mb(&s), policy_need_mb(&s));
