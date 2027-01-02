@@ -199,6 +199,8 @@ Walk any line of the solved tree, including lines the solution does not take, an
 
 ![Browse Postflop: the button is locked to a 100% small c-bet, and the big blind's response after a re-solve, with J9s picked for the next lock](docs/screenshots/locking.png)
 
+**What changed.** Press **KEEP TO COMPARE**, change a bet size, a range, the stacks or a lock, and solve again. Every decision then shows the old percentages and EVs beside the new ones. The **CHANGES** view shows for each hand the action it now takes more or less often, and by how many points.
+
 ### 3 · Postflop Reports
 
 Solve the setup across a 47, 95, 184 or 1,755 flop subset and read strategy, EV, equity and EQR at any node of the line, grouped by flop, high card, texture or hand class.

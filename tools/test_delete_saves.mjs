@@ -1,11 +1,13 @@
 // The lists of saved solves (SETUP) and saved games (Preflop Lab) with size and day, and their DELETE: it asks first,
 // what is open stays open, and an older server gets no such button (web/js/saves_list.js, app.js, preflop_lab.js).
+// The list of SETUP has COMPARE too.
 // node tools/test_delete_saves.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { reply, until, wait, words } from './mini_dom.mjs';
 import { DELETE_SAVES_LEVEL, deleteQuestion, deletedText, saveLine, savedDay, sizeText } from '../web/js/saves_list.js';
 import { fileKey, writtenOver } from '../web/js/file_name.js';
+import { KEPT_LEVEL } from '../web/js/kept.js';
 import { NEEDS_SERVER_LEVEL } from '../web/js/version.js';
 
 const lost = [];   // rejections nobody caught
@@ -49,11 +51,11 @@ async function setup(level, disk) {
     get() { return this.options.find(o => o.selected)?.value ?? ''; },
     set(v) { for (const o of this.options) o.selected = o.value === v; },
   });
-  const sent = [], state = {};
+  const sent = [], state = {}, kept = [];
   const page = {
     $, document, confirm, toast, state, serverLevel: Promise.resolve(level), spotPlayers: () => 2, clearError() {}, reportError: e => toast(e.message, true),
-    syncRunState() {}, syncSolveActions() {}, browser: { renderEmptyState() {} },
-    fileKey, writtenOver, saveLine, deleteQuestion, deletedText, DELETE_SAVES_LEVEL,
+    syncRunState() {}, syncSolveActions() {}, browser: { renderEmptyState() {}, kept: null, keep: async save => { kept.push(save); } },
+    fileKey, writtenOver, saveLine, deleteQuestion, deletedText, DELETE_SAVES_LEVEL, KEPT_LEVEL, keptNote: () => '',
     api: {
       saves: async () => [...disk.list], save: async () => {},
       deleteSave: async ({ name, players, rev }) => {
@@ -69,7 +71,7 @@ async function setup(level, disk) {
   assert.ok(from > 0 && to > from);
   new Function('page', `with (page) { ${app.slice(from, to)} }`)(page);
   await wait(0);
-  return { page, sent, state, list: $('load-select'), button: $('btn-delete') };
+  return { page, sent, state, kept, list: $('load-select'), button: $('btn-delete') };
 }
 {
   const disk = { list: [{ ...flop, name: 'new' }, { ...flop, name: 'K72' }, { ...flop, name: 'K72', players: 2, bytes: 3.2e6 }] };
@@ -139,6 +141,23 @@ async function setup(level, disk) {
   const { button, list } = await setup(DELETE_SAVES_LEVEL - 1, { list: [{ name: 'K72', players: 2 }, { name: 'K72', players: 4 }] });
   assert.ok(!shown(button), 'an older server cannot delete one');
   assert.deepEqual(lines(list), ['K72', 'K72 · 4 players']);
+}
+
+{ // COMPARE: the picked save is kept beside the open solve, and a solve that is only in memory goes after a question
+  const { page, kept, list } = await setup(KEPT_LEVEL, { list: [flop, { ...flop, name: 'two', players: 2 }] }), compare = $('btn-compare');
+  assert.ok(shown(compare));
+  await compare.click();
+  assert.deepEqual([kept, told.pop()], [[], '! pick a save']);
+  await pick(list, '1');
+  asked = [];
+  for (const [before, answer, questions] of [[null, true, 0], [{ save: 'two' }, true, 0], [{ save: '' }, false, 1], [{ save: '' }, true, 1]]) {
+    page.browser.kept = before;
+    yes = answer;
+    await compare.click();
+    assert.deepEqual([kept.splice(0), asked.splice(0).length], [answer ? [{ save: 'two', players: 2 }] : [], questions]);
+  }
+  yes = true;
+  assert.ok(!shown((await setup(KEPT_LEVEL - 1, { list: [flop] }), $('btn-compare'))), 'an older server keeps none');
 }
 
 // ----- the Preflop Lab against a small server made up here -----

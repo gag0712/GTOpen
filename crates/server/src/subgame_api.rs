@@ -270,7 +270,12 @@ async fn solve(
     State(app): State<Arc<AppState>>,
     Json(req): Json<Request>,
 ) -> Result<Json<Info>, ApiError> {
-    tokio::task::spawn_blocking(move || launch(app, req))
+    let room = crate::kept::make_room(&app).await;
+    let launch = move || {
+        let _room = room;
+        launch(app, req)
+    };
+    tokio::task::spawn_blocking(launch)
         .await
         .map_err(|e| bad_request(e.to_string()))?
         .map(Json)

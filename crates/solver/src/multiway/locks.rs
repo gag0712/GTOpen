@@ -20,10 +20,12 @@ use crate::{
     },
     fit::{fit_least_loss, QUICK_TAU_POT},
     lock_history::{
-        value_bytes, LockEdit, LockHistoryView, LockValue, LockView, LocksView, MAX_BYTES,
+        value_bytes, LockEdit, LockHistoryView, LockValue, LockView, LocksView, SolvedWith,
+        MAX_BYTES,
     },
     query::{normalize_freqs, rake_to_target, LockMode, PathStep},
     tree::SENTINEL,
+    without_locks::KeepsPlay,
 };
 
 impl MwSolver {
@@ -74,7 +76,9 @@ impl MwSolver {
     /// `take_lock` so an open edit can journal it.
     pub(crate) fn put_lock(&mut self, idx: u32, sigma: Vec<f32>, label: String) {
         self.journal_lock(idx);
-        self.locks_moved |= self.locks.get(&idx) != Some(&sigma);
+        if self.locks.get(&idx) != Some(&sigma) {
+            self.locks_move();
+        }
         self.locks.insert(idx, sigma);
         self.lock_labels.insert(idx, label);
     }
@@ -82,10 +86,42 @@ impl MwSolver {
     /// Remove a lock; true if the node was locked.
     pub(crate) fn take_lock(&mut self, idx: u32) -> bool {
         self.journal_lock(idx);
+        if self.locks.contains_key(&idx) {
+            self.locks_move();
+        }
         self.lock_labels.remove(&idx);
-        let was_locked = self.locks.remove(&idx).is_some();
-        self.locks_moved |= was_locked;
-        was_locked
+        self.locks.remove(&idx).is_some()
+    }
+
+    /// Call it before the locks change.
+    fn locks_move(&mut self) {
+        if !self.locks_moved {
+            self.lock_history
+                .keep_solved(&self.locks, &self.lock_labels, None);
+            self.locks_moved = true;
+        }
+    }
+
+    /// `Solver::as_solved` for three players.
+    pub fn as_solved<R>(&mut self, look: impl FnOnce(&MwSolver) -> R) -> Option<R> {
+        if !self.locks_moved {
+            return Some(look(self));
+        }
+        let mut solved = match self.answers_without_locks() {
+            true => SolvedWith::default(),
+            false => self.lock_history.solved.take()?,
+        };
+        self.swap_solved(&mut solved);
+        let found = look(self);
+        self.swap_solved(&mut solved);
+        self.lock_history.solved = Some(solved);
+        Some(found)
+    }
+
+    fn swap_solved(&mut self, other: &mut SolvedWith) {
+        std::mem::swap(&mut self.locks, &mut other.locks);
+        std::mem::swap(&mut self.lock_labels, &mut other.labels);
+        self.locks_moved = !self.locks_moved;
     }
 
     fn journal_lock(&mut self, idx: u32) {
@@ -129,7 +165,7 @@ impl MwSolver {
             None => self.locks.contains_key(&idx),
         };
         if strat_changed {
-            self.locks_moved = true;
+            self.locks_move();
         }
         match v {
             Some((sigma, label)) => {

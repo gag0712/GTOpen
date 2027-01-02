@@ -32,7 +32,7 @@ use solver::{
 };
 
 use crate::{
-    bad_request, lock_unpoisoned,
+    bad_request, kept, lock_unpoisoned,
     multiway_api::{
         clean_seat_name, shared_sizes, ExploitRequest, LastWords, MwHistoryPoint, SizeRow,
         SolveRequest, MAX_NODES,
@@ -649,8 +649,19 @@ fn stale() -> ApiError {
     )
 }
 
+pub(crate) fn is_open() -> bool {
+    lock_unpoisoned(&CURRENT).is_some()
+}
+
 pub(crate) fn running() -> bool {
     current().is_ok_and(|session| session.running())
+}
+
+/// Memory (MB) the open spot takes, 0 when none is open.
+pub(crate) fn open_mb() -> f64 {
+    let Ok(session) = current() else { return 0.0 };
+    let st = lock_unpoisoned(&session.status);
+    st.tree.as_ref().map_or(0.0, |t| t.arena_mb)
 }
 
 /// A stopped or interrupted solve with no time for a last check.
@@ -740,6 +751,7 @@ async fn build(
     Json(req): Json<SpotRequest>,
 ) -> Result<Json<TreeInfo>, ApiError> {
     let _preparing = PREPARING.lock().await;
+    let room = kept::make_room(&app).await;
     let Prepared {
         spot,
         algo,
@@ -752,6 +764,7 @@ async fn build(
     // does not report a changed spot merely because a comma became a space.
     form.sizes = req.sizes.padded();
     replace_postflop(app, move |_, old| {
+        let _room = room;
         drop(old);
         let mut solver = Mw4Solver::new(spot, estimate.recommended_storage);
         solver.algo = algo;
@@ -1064,7 +1077,12 @@ async fn solve(
     }
     let session = current()?;
     session.require_idle()?;
-    tokio::task::spawn_blocking(move || session.start(app, req, limits))
+    let room = kept::make_room(&app).await;
+    let start = move || {
+        let _room = room;
+        session.start(app, req, limits)
+    };
+    tokio::task::spawn_blocking(start)
         .await
         .map_err(|e| bad_request(e.to_string()))??;
     Ok(Json(json!({"ok": true})))

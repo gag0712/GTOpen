@@ -1732,7 +1732,8 @@ pub struct ProfileLockSummary {
     pub root_evidence: Option<ProfileRootEvidence>,
 }
 
-pub(crate) const PROFILE_LABEL: &str = "profile:";
+/// How the label of each lock of a player model starts.
+pub const PROFILE_LABEL: &str = "profile:";
 
 /// The read behind a save's profile locks, for bets outside the saved tree.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -42,3 +42,10 @@ export function switchTips({ st, key }) {
 export function wasText(old, now, text) {
   return old == null || now == null || text(old) === text(now) ? '' : text(old);
 }
+
+/** The same with its arrow, for the share of an action: "51.0% →", and "new"
+ *  for one that was not there before (`old` is null). */
+export function arrowText(old, now, text) {
+  const was = wasText(old, now, text);
+  return old == null ? 'new' : was && `${was} →`;
+}

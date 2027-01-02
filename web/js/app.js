@@ -26,6 +26,7 @@ import { extraLabel } from './postflop_ev.js';
 import { initPixelGrids } from './pixel_grid.js';
 import { fileKey, writtenOver } from './file_name.js';
 import { DELETE_SAVES_LEVEL, deleteQuestion, deletedText, saveLine } from './saves_list.js';
+import { KEPT_LEVEL } from './kept.js';
 import { initUpdate, initVersion } from './version.js';
 import { initShare, SHARE_LEVEL } from './share.js';
 import { cleanName, cleanPositions, sidesText, tabLabel, withPositions, THREE_SEATS as SEAT_DEFAULTS } from './positions.js';
@@ -1325,6 +1326,9 @@ for (const ev of ['input', 'change', 'click']) {
 }
 window.addEventListener('mouseup', scheduleSessionRefresh);
 
+/** For the questions before the open solve goes: the kept one does not. */
+const keptNote = () => (browser.kept ? ' What you kept to compare stays.' : '');
+
 /** Build the tree from SETUP. Resolves true when the build landed — shared by
  *  the BUILD TREE button, SOLVE's auto-rebuild on a changed SETUP, and the
  *  reports' OPEN IN BROWSE build-then-solve. */
@@ -1362,11 +1366,11 @@ async function buildTree({ quiet = false, sure = false, solving = false } = {}) 
     : locks.length
       ? ` It also throws away your ${locks.length} locked decision${locks.length > 1 ? 's' : ''}.` : '';
   if (!sure && state.running &&
-      !confirm(`A solve is RUNNING. Building a new tree stops and discards it.${lockNote} Continue?`)) {
+      !confirm(`A solve is RUNNING. Building a new tree stops and discards it.${lockNote}${keptNote()} Continue?`)) {
     return false;
   }
   if (!sure && state.solved && !state.saved &&
-      !confirm(`The current solve has not been saved. Building a new tree discards it.${lockNote} Continue?`)) {
+      !confirm(`The current solve has not been saved. Building a new tree discards it.${lockNote}${keptNote()} Continue?`)) {
     return false;
   }
   if (!sure && (locks === null || locks.length) && !state.running && !(state.solved && !state.saved) && !confirm(
@@ -1972,8 +1976,8 @@ async function mayGo(what) {
     ? ' Node locks could not be checked and will be discarded if any exist.'
     : locks.length
       ? ` It also throws away your ${locks.length} locked decision${locks.length > 1 ? 's' : ''}.` : '';
-  if (state.running) return confirm(`A solve is RUNNING — ${what} stops and discards it.${lockNote} Continue?`);
-  if (state.solved && !state.saved) return confirm(`The current solve has not been saved — ${what} discards it.${lockNote} Continue?`);
+  if (state.running) return confirm(`A solve is RUNNING — ${what} stops and discards it.${lockNote}${keptNote()} Continue?`);
+  if (state.solved && !state.saved) return confirm(`The current solve has not been saved — ${what} discards it.${lockNote}${keptNote()} Continue?`);
   if (locks === null) return confirm(`Could not check whether the current spot has node locks — ${what} discards any locks on it. Continue?`);
   return !locks.length || confirm(`The current spot has ${locks.length} node lock${locks.length > 1 ? 's' : ''} — ${what} discards them. Continue?`);
 }
@@ -2009,6 +2013,24 @@ async function showOpened(players, { saved, from }) {
   if ($('view-browse').classList.contains('active')) browser.refresh();
 }
 $('btn-load').addEventListener('click', loadSolve);
+
+/** A save beside the solve that is open: Browse shows what is different. */
+async function compareSave() {
+  const pick = savedSolves[+$('load-select').value];
+  if ($('load-select').value === '' || !pick) return reportError(new Error('pick a save'));
+  if (browser.kept && !browser.kept.save &&
+      !confirm('The solve you kept to compare is in memory only, and this save takes its place. Continue?')) return;
+  try {
+    await whileBusy($('btn-compare'), 'reading…', () => browser.keep({ save: pick.name, players: pick.players }));
+    clearError();
+    toast(state.built ? 'kept beside the open solve — go to BROWSE' : 'kept — now solve or load the spot to compare it with');
+  } catch (e) {
+    refreshSaves(); // it may be gone
+    reportError(e, compareSave);
+  }
+}
+$('btn-compare').addEventListener('click', compareSave);
+serverLevel.then(lv => $('btn-compare').classList.toggle('hidden', lv < KEPT_LEVEL));
 
 /** Deletes the picked save. The solve that is open stays: it is in memory. */
 async function deleteSave() {

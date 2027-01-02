@@ -1,6 +1,6 @@
 # Browse and the page as a whole
 
-The Compare and Runouts tabs, copying a range, undo in Setup's range grid, the keys that walk a line, the best size and other bet sizes boxes, tips for a mouse and a finger, text on the hand grids, screen sizes, the tab the page opens on and what stands where there is nothing to show yet. WHY has [its own page](why.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
+The Compare and Runouts tabs, copying a range, undo in Setup's range grid, the keys that walk a line, what changed between two solves, the best size and other bet sizes boxes, tips for a mouse and a finger, text on the hand grids, screen sizes, the tab the page opens on and what stands where there is nothing to show yet. WHY has [its own page](why.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
 
 ## Solve further
 
@@ -454,11 +454,96 @@ locks (`crates/solver/src/without_locks.rs`, `web/js/without_locks.js`).
   (`QUICK`), the page gets it only once OFF is pressed.
 - `browser.view` is the play on screen, `solved` and `before` are the two. With
   ON the action tiles and the EVs beside the equity graph show old → new
-  (`compared`), but not while a lock waits for its solve.
+  (`compared`), but not while a lock waits for its solve. The numbers of a
+  [kept solve](#what-changed-between-two-solves) take their place.
 - Nothing may move when it flips: no line of text over the grid, and the tiles
   keep their height. A lock edit, a new solve and other bet sizes go back to ON.
 - Tests: `node tools/test_without_locks.mjs`, `cargo test --release -p solver
   --test without_locks`, `cargo test --release -p server without_locks`.
+
+## What changed between two solves
+
+KEEP TO COMPARE puts the open solve aside; from then on every decision says
+what is different from it. Page: `web/js/kept.js` (arithmetic and words) and
+"the kept solve" in `browse.js`; server: `server/src/kept.rs`; the same
+decision in the other tree: `solver/src/alike.rs`. Two players or three, since
+server level 99.
+
+LOCKS ON / OFF does this by itself for one thing, the locks. This is for
+everything else too (a bet size, a range, the stacks), for one set of locks
+against another, and for a save.
+
+- `GET /api/kept`: what is kept, or null. `POST /api/kept` keeps the open solve
+  (`{}`) or a save (`{save, players}`), `/api/kept/drop` lets go of it.
+  `/api/kept/node {path}` takes a path of the OPEN solve and answers `{id,
+  unchanged, differences, why, note, view, same}`: `view` is the kept solve's
+  decision in the shape of `/api/node` (or `/api/mw/node`), `same` the place of
+  each open action in it. Without a `view`, `why` names the reason in one word
+  and `note` in a sentence for the page. Only "missing" is about this one
+  decision. Like `/api/resize` it has no `mw` form.
+- It is held as the bytes of a small save, in memory and never in `saves/`, so
+  its numbers are rounded as a small save's are: a decision that read 68.8% can
+  say 68.9%, and most EVs move by under 0.1% of the pot. Where the others hardly
+  ever get (under 2% of their hands), or hold almost nothing that goes with a
+  hand, its EV can be off by several percent of the pot and more. A build, a load
+  and a solve leave it alone.
+- To be read it becomes a solver, which takes the memory of a second solve
+  (`room_mb`). That one goes before a spot is built, loaded or solved, and after
+  ten minutes of rest, and comes back from the bytes. Whatever builds or loads a
+  postflop spot or starts a postflop solve holds the guard of `kept::make_room`
+  until its own memory is taken: a new such handler needs it too. The Preflop
+  Lab, reports and the check of hands only call `kept.let_go()`. WHY, other bet
+  sizes and Practice count what is free with the kept solve in place: the first
+  two work at every step in Browse, where it would be unpacked again each time.
+- The session's solver is locked only to ask what it solves and where the line
+  leads, never while the kept one is unpacked or read. While a solve runs
+  nothing is compared; the page asks again when it is done.
+- Kept is the solve with the locks it was SOLVED with: somebody who locks first
+  and then presses KEEP gets the solve from before the lock. The solver puts
+  them aside at the first change after a solve (`locks_move`) and has them back
+  for `as_solved`. It cannot where they were over 16 MB (a player model on a
+  flop), or in a save made between such a change and the next solve, unless the
+  solve had none. Then the page says to solve again first.
+- Decisions are matched by what the actions are, never by their place in the
+  list. A bet is matched by its amount in pots of the root, so a 75% bet stays
+  the 75% bet in a spot with another pot.
+- Compared are spots with the same players and the same cards on the board.
+  Everything else may differ and is named in the line above the grid, in the
+  words of the setup form (`differences`).
+
+On the page:
+
+- With nothing kept the page is as it was before this came. Kept and hidden:
+  only the line above the grid is there.
+- There is one old number, in the form LOCKS ON has ("51.0% → 76.4%"):
+  `compared()` gives the kept solve, and without one the play from before the
+  locks. An action the kept solve has not reads "new". One that only the kept
+  solve has is named on a dashed line under the tiles ("Gone: Bet 10 (50%), was
+  16.7%"), and on no tile. A combo has a column "was" of its own, where three
+  numbers stand in a row.
+- The decision is drawn first and the old numbers are added when they are there
+  (`readWas`; "… →" until then). Only the last answer counts (`_wasAsk`), and
+  the tiles stay the same elements (`paintOld`): a click may be under way.
+- `keptHere` is the last answer, `was` the part of it that belongs on the page:
+  none with LOCKS OFF or [other bet sizes](#the-other-bet-sizes-box) on screen,
+  which are not the solve. EXPLOIT has no old numbers either, the best reply is
+  no solve's.
+- CHANGES shows for each hand the action whose share moved most, in points, and
+  the one it takes MORE often when two moved about as far. An action that only
+  the kept solve has is never shown there: after a change of sizes it would be
+  on every hand that bets. Under 2 points a cell says nothing, and a hand that
+  gets here under 2% as often as the busiest one has no play to compare.
+- The bar is as long as the change is big, hollow when it is less often. It lies
+  under the name, on a faint track: bars from the bottom up ran through the
+  number, and on a phone the number had no other place that is not the name's.
+- On a phone the button, the line and "Gone" are the sheet "Keep to compare"
+  behind the three dots, which are marked while a solve is kept. With three or
+  four actions in a row the old number stands over the new one (`stack`).
+
+Tests: `cargo test --release -p solver --lib alike`,
+`cargo test --release -p solver --test without_locks`,
+`cargo test --release -p server kept::`,
+`cargo test --release -p server --test kept`, `node tools/test_kept.mjs`.
 
 ## The "find best size" box
 

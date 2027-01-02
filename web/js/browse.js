@@ -22,7 +22,8 @@ import { evMode, evTip, NO_EQR } from './postflop_ev.js';
 import { liveNote, neverSolved, rereadDue, shownPct } from './live_solve.js';
 import { actionKeys, nextCard, otherCard, pressed, walkByKeys } from './line_keys.js';
 import { RunoutMap, runoutMapShows } from './hand_runouts.js';
-import { lockSwitch, switchTips, wasText, WITHOUT_LOCKS_LEVEL } from './without_locks.js';
+import { arrowText, lockSwitch, switchTips, wasText, WITHOUT_LOCKS_LEVEL } from './without_locks.js';
+import { KEPT_LEVEL, readKept, mix, busiest, comesHere, cellChange, keptLine, keptTip } from './kept.js';
 import { classify, suitTags, MADE_LABELS, MADE_ORDER, DRAW_LABELS, DRAW_ORDER,
          EQS_LABELS, EQA_LABELS } from './classify.js';
 
@@ -163,6 +164,10 @@ export function freezeableAncestors(path, pathLabels, board, isLocked, isOwn = (
 
 const valueTip = browser => evTip(evMode(browser.currentSpot?.()), browser.np);
 
+/** The views that read the loaded solve: not with other sizes on screen, and
+ *  not with LOCKS OFF. */
+const OF_THE_SOLVE = new Set(['exploit', 'why', 'change']);
+
 /** Tooltips of the modes that name the opposition: [two players, more]. */
 const MODE_TIPS = {
   eq: [
@@ -205,9 +210,18 @@ export class Browser {
     this.solved = null;
     this.before = null;
     this.locksOff = false;
-    this.modeOn = null;    // EXPLOIT or WHY, which read the solve: back with ON
+    this.modeOn = null;    // EXPLOIT, WHY or CHANGES, which read the solve: back with ON
     this.peeked = false;   // where the switch goes back to when L is let go
     this.sizes = null;     // a decision solved again with other bet sizes is on screen (showSizes)
+    // KEEP TO COMPARE (kept.js): the solve put aside, as the server describes
+    // it; whether its numbers are shown (HIDE and SHOW); the decision on screen
+    // in it, `waiting` and then the answer (readWas), which is asked for again
+    // and again: only the last answer counts
+    this.kept = null;
+    this.keptOn = true;
+    try { this.keptOn = localStorage.getItem('gtopen.keptOn') !== '0'; } catch { /* storage off */ }
+    this.keptHere = null;
+    this._wasAsk = 0;
     // a solve that is running (followSolve): its last status and its aim; how
     // accurate it was when what is on screen was read (`shown`), how many
     // solves had ended by then, when that was and how long it took; the last
@@ -251,6 +265,7 @@ export class Browser {
       if (this.view && this.multiway) { this.renderActions(); this.renderVillainLocks(); }
       if (this.view && !this.loadingNode) this.subgame?.node(this.view, this.viewPath, this.serverLevel, this.currentSpot?.());
       if (this.view) this.renderHandsPanel(); // the RUNOUTS tab needs a server that has the map
+      if (this.serverLevel >= KEPT_LEVEL) this.loadKept(); // it outlives a page refresh
     }).catch(() => {
       this.serverLevel = 0;
       if (this.view && this.multiway) this.renderActions();
@@ -532,6 +547,12 @@ export class Browser {
       this.sizesNote.setAttribute('role', 'status');
       this.sizesNote.style.display = 'none';
       this.els.matrix.before(this.sizesNote);
+      // and what the numbers are compared with (see renderKeptNote)
+      this.keptNote = document.createElement('div');
+      this.keptNote.className = 'stale-note kept';
+      this.keptNote.setAttribute('role', 'status');
+      this.keptNote.style.display = 'none';
+      this.els.matrix.before(this.keptNote);
     }
     const host = document.getElementById('view-browse');
     const top = host?.querySelector('.browse-top');
@@ -544,6 +565,14 @@ export class Browser {
       this.browseTop = top;
       const modes = top.querySelector('.browse-modes');
       if (modes) modes.after(this.locksBar); else top.prepend(this.locksBar);
+      this.keepBtn = document.createElement('button');
+      this.keepBtn.type = 'button';
+      this.keepBtn.className = 'view-menu-btn';
+      this.keepBtn.textContent = 'KEEP TO COMPARE';
+      this.keepBtn.dataset.tip = 'Puts this solve aside. Press it first, then change something (a lock, a size, a range) and solve again: every decision then shows what changed.';
+      this.keepBtn.style.display = 'none';
+      this.keepBtn.addEventListener('click', () => this.keepOpen(this.keepBtn));
+      modes?.append(this.keepBtn);
     }
     // A filter/blocker edit must survive the pointer passing over the grid:
     // keep the hover-flip off while the panel holds the pointer or the keyboard.
@@ -922,12 +951,13 @@ export class Browser {
   setLocksOff(off) {
     if (off === this.locksOff) return;
     this.locksOff = off;
-    // these two read the solve
-    if (off && (this.mode === 'exploit' || this.mode === 'why')) {
+    // these read the solve
+    if (off && OF_THE_SOLVE.has(this.mode)) {
       this.modeOn = this.mode;
       this.mode = 'strategy';
     } else if (!off) {
-      if (this.modeOn && this.mode === 'strategy') this.mode = this.modeOn;
+      const back = this.modeOn !== 'change' || this.canChange(); // (what was kept may be gone by now)
+      if (this.modeOn && back && this.mode === 'strategy') this.mode = this.modeOn;
       this.modeOn = null;
     }
     document.getElementById('view-browse')?.classList.toggle('locks-off', off);
@@ -956,10 +986,23 @@ export class Browser {
     this.renderPlay();
   }
 
-  /** The same decision before the locks, where `view` shows what the locks
-   *  changed: old numbers stand beside the new ones. */
+  /** The old numbers that stand beside the ones of `view`: those of the kept
+   *  solve, or else the play from before the locks where `view` shows what
+   *  they changed. `view`: the decision there, `same`: the place in it of each
+   *  action here (null: it has none), `then` and `now`: words for a tip. */
   compared() {
-    return this.view === this.before || this.sizes || this.locksPend() ? null : this.before;
+    if (this.was?.view || this.awaitsWas()) return this.was.view ? { ...this.was, then: 'in the kept solve', now: 'now' } : null;
+    const view = this.view === this.before || this.sizes || this.locksPend() ? null : this.before;
+    return view && { view, same: (view.actions || []).map((_, k) => k), then: 'before your locks', now: 'with them' };
+  }
+
+  /** How often each action here was taken in what it is compared with (null
+   *  for one that was not there); null where there is no comparison. */
+  oldShares() {
+    const old = this.mode === 'exploit' ? null : this.compared(); // (the best reply was never solved)
+    if (!old) return null;
+    const stats = this.actionStats(old.view, old.view.players[this.view.player].hands);
+    return old.same.map(k => (k == null ? null : stats[k].share));
   }
 
   /** A lock changed since what is on screen was solved, or nothing was solved
@@ -984,6 +1027,7 @@ export class Browser {
   renderStaleNote() {
     this.renderLiveNote();
     this.renderSizesNote();
+    this.renderKeptNote();
     const note = this.staleNote;
     if (!note) return;
     const on = this.staleSolve();
@@ -1287,8 +1331,7 @@ export class Browser {
     this.sizes = { ...at, line, lineHistory };
     this.line = at.path.slice();
     this.lineHistory = null;
-    // these two read the loaded solve
-    if (this.mode === 'exploit' || this.mode === 'why') this.mode = 'strategy';
+    if (OF_THE_SOLVE.has(this.mode)) this.mode = 'strategy';
     this.lockSel.clear();
     this.navigate(at.path.slice());
   }
@@ -1321,6 +1364,193 @@ export class Browser {
         '<button type="button" class="btn sm">BACK TO THE SOLVE</button>' : '';
     el.querySelector('button')?.addEventListener('click', () => this.backToSolve());
   }
+
+  // ----- the kept solve (kept.js) -----
+
+  /** What is kept, as the server says: after a page refresh, and when another
+   *  page has kept or dropped one. */
+  async loadKept() {
+    try { this.kept = await api.kept(); } catch { return; }
+    this.readWas();
+  }
+
+  /** Keep the open solve, or a save, in the place of the one kept so far. */
+  async keep(save) {
+    this.kept = await api.keep(save);
+    this.keptHere = null;
+    this.showKept(true);
+  }
+
+  /** Keep the open solve: a big one takes some seconds. */
+  async keepOpen(button) {
+    const label = button.textContent, keys = document.activeElement === button;
+    button.disabled = true;
+    button.textContent = 'keeping…';
+    try { await this.keep(); } catch (e) { this.fail(e); }
+    button.disabled = false;
+    button.textContent = label;
+    if (keys) button.focus(); // (it lost the keyboard while it was off)
+  }
+
+  /** Its numbers on or off the page; it stays kept. */
+  showKept(on) {
+    this.keptOn = on;
+    try { localStorage.setItem('gtopen.keptOn', on ? '1' : '0'); } catch { /* storage off */ }
+    this.readWas();
+  }
+
+  async dropKept() {
+    try { await api.keptDrop(); } catch (e) { return this.fail(e); }
+    this.kept = null;
+    this.readWas();
+  }
+
+  /** The decision on screen in the kept solve, where its numbers belong on the
+   *  page: with the solve, not with other bet sizes or the play from before
+   *  the locks. */
+  get was() { return this.sizes || this.locksOff ? null : this.keptHere; }
+
+  /** Ask the kept solve for the decision on screen. That decision is drawn
+   *  already and does not wait for this; the answer adds to it. */
+  async readWas() {
+    const ask = ++this._wasAsk;
+    if (!this.kept || !this.keptOn || !this.view) {
+      this.keptHere = null;
+      return this.paintWas();
+    }
+    if (this.loadingNode || this.sizes) return; // readNode asks once the decision is there
+    let at;
+    try {
+      at = await api.keptNode(this.viewPath);
+    } catch (e) {
+      if (ask !== this._wasAsk) return;
+      // (409: another page asked for something else after this one)
+      if (e.status === 409) return setTimeout(() => { if (ask === this._wasAsk) this.readWas(); }, 500);
+      at = { id: this.kept?.id, note: `The kept solve could not be read: ${e.message}` };
+    }
+    if (ask !== this._wasAsk) return; // another decision is on screen
+    if (at.id !== this.kept?.id) return this.loadKept(); // another page kept or dropped one
+    this.keptHere = readKept(at);
+    if (!this.loadingNode) this.paintWas();
+  }
+
+  /** What is known of a new decision before its answer is there: what was said
+   *  about the two solves, and not about one decision, stays true. */
+  waitWas() {
+    if (!this.kept || !this.keptOn) return null;
+    const { why, unchanged, differences } = this.keptHere || {};
+    const over = why === 'later' && !this.solveInfo?.().running;
+    if (why && why !== 'missing' && !over) return this.keptHere;
+    return { unchanged, differences: over ? null : differences, waiting: true };
+  }
+
+  /** Whether an answer is on its way that will put numbers on the page. */
+  awaitsWas() { return !!this.was?.waiting && !this.was.unchanged; }
+
+  /** Whether there can be a CHANGES grid: the kept solve is another one than
+   *  the open one, and of the same board. */
+  canChange() {
+    return !!this.kept && this.keptOn && !this.keptHere?.unchanged && this.keptHere?.why !== 'apart';
+  }
+
+  /** Put the kept solve's numbers on the page, or take them off. Only what
+   *  shows them is drawn again: the lock box beside it may be in use. */
+  paintWas() {
+    const onGrid = this.mode === 'change';
+    if (onGrid && !this.canChange()) this.mode = 'strategy';
+    this.syncSegs();
+    this.renderKeptNote();
+    if (!this.view) return;
+    this.paintOld();
+    if (onGrid) { this.renderMatrix(); this.renderLegend(); }
+    if (this.hoverCell || this.handsTab === 'hands' || this.handsTab === 'summary') this.renderHandsPanel();
+    this.renderEqStats();
+    if (this.hoverCell && this.handPop && !this.handPop.classList.contains('hidden')) {
+      const [i, j] = this.hoverCell;
+      this.showHandPop(i, j, this.cells[i * 13 + j]);
+    }
+  }
+
+  /** The line above the grid about the kept solve and what can be done with
+   *  it, and the button that keeps one. */
+  renderKeptNote() {
+    const el = this.keptNote;
+    if (!el) return;
+    const { st } = this.live;
+    const canKeep = this.serverLevel >= KEPT_LEVEL && this.np < 4 && !!this.view && !this.sizes && !this.locksOff
+      && !!st?.tree && st.state !== 'running' && !neverSolved(st);
+    // where the keyboard is, for when its button goes: KEEP leads into the line
+    const at = document.activeElement;
+    const keys = at === this.keepBtn && this.kept ? '' : el.contains(at) ? at.textContent : null;
+    if (this.keepBtn) this.keepBtn.style.display = canKeep && !this.kept ? '' : 'none';
+    const back = this.sizes ? 'Go back to the solve' : this.locksOff ? 'Switch LOCKS back to ON' : '';
+    const text = this.kept && this.view ? keptLine(this.kept, this.keptHere, { on: this.keptOn, back }) : '';
+    const tip = text && keptTip(this.kept, this.keptHere);
+    const instead = canKeep && this.keptOn && !this.keptHere?.unchanged;
+    // this runs on every status read: a dot drawn again would lose its open tip
+    const key = JSON.stringify([text, tip, instead]);
+    if (key === this._keptKey) return;
+    this._keptKey = key;
+    el.style.display = text ? 'flex' : 'none';
+    // (the dot goes to the next line only together with the last word)
+    const last = text.lastIndexOf(' ') + 1;
+    el.innerHTML = text ? `<b class="sn-tag">KEPT</b><span>${esc(text.slice(0, last))}<i>${esc(text.slice(last))}` +
+      `<button type="button" class="info-dot" data-tip-click aria-label="The kept solve" data-tip="${esc(tip)}">?</button></i></span>` : '';
+    if (!text) {
+      if (keys != null) this.keepBtn?.focus();
+      return;
+    }
+    const button = (label, what, act) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn xs';
+      b.textContent = label;
+      b.dataset.tip = what;
+      b.addEventListener('click', () => act(b));
+      el.appendChild(b);
+    };
+    if (this.keptOn) button('HIDE', 'Takes the old numbers off the page. The solve stays kept.', () => this.showKept(false));
+    else button('SHOW', 'Shows at every decision what changed since the kept solve.', () => this.showKept(true));
+    if (instead) button('KEEP THIS INSTEAD', 'Keeps the solve on screen. The one that is kept now goes.', b => this.keepOpen(b));
+    button('DROP', 'Lets go of the kept solve. The solve on screen stays.', () => this.dropKept());
+    if (keys != null) ([...el.querySelectorAll('button')].find(b => b.textContent === keys) || el.querySelector('.btn')).focus();
+  }
+
+  /** A combo of the player on the grid in the kept solve; null when it hardly
+   *  gets here there. */
+  wasHand(a, b) {
+    const h = this.was.at[this.player].get(comboIndex(a, b));
+    return h && comesHere(h.reach, this.was.most[this.player]) ? h : null;
+  }
+
+  /** The combos of a cell that the grid shows, each now and in the kept solve
+   *  (null: not in the range). A combo that left the range is of no kind the
+   *  filters know, so a filter leaves it out. */
+  wasPairs(i, j, p, preview = false) {
+    const out = [];
+    for (const [a, b] of cellCombos(cellInfo(i, j))) {
+      if (this.boardSet.has(a) || this.boardSet.has(b)) continue;
+      const hi = this.handIdx[p].get(comboIndex(a, b));
+      if (hi === undefined ? this.filtersActive() || preview : !this.gridShows(p, hi, preview)) continue;
+      out.push({
+        now: hi === undefined ? null : this.view.players[p].hands[hi],
+        was: this.was.at[p].get(comboIndex(a, b)) || null,
+        combo: cardToString(a) + cardToString(b),
+      });
+    }
+    return out;
+  }
+
+  /** For a hand that only the kept solve has in the range: that, in words. */
+  wasNote(i, j) {
+    const p = this.player;
+    const pairs = this.was?.view ? this.wasPairs(i, j, p) : [];
+    const reach = pairs.reduce((sum, x) => sum + (x.was?.reach || 0), 0) / Math.max(pairs.length, 1);
+    return reach > 1e-9
+      ? `${cellInfo(i, j).label} is not in ${this.posLabel(p)}'s range now. In the kept solve it got here ${freqPct(reach)} of the time.` : '';
+  }
+
+  // ----- reading the decision on screen -----
 
   /** `still`: the same decision again (reread). Nothing the user set is touched,
    *  and the page goes on working on what it shows until the new numbers are
@@ -1459,6 +1689,8 @@ export class Browser {
     this.view = this.solved = view;
     document.getElementById('view-browse')?.classList.remove('unread');
     this.viewPath = fetchPath;
+    // (the same decision keeps its old numbers until they are read again)
+    if (!still || this.keptHere?.why === 'later') this.keptHere = this.waitWas();
     this.lockLabels = lockLabels; // which nodes hold a lock
     this.locksView = locksView;
     this.pruneLockCells();
@@ -1529,6 +1761,7 @@ export class Browser {
     kept?.();
     this.clearPendingAfterSolve();
     this.walk?.ready();
+    if (this.kept) this.readWas();
     if (fullP) {
       const show = full => {
         if (late()) return;
@@ -1782,6 +2015,8 @@ export class Browser {
     this.setLocksOff(false);
     this.view = this.solved = this.before = null;
     this.sizes = null;
+    this.keptHere = null;
+    this._wasAsk++;
     // what is drawn is of the solve before: out of sight until this one is read
     document.getElementById('view-browse')?.classList.add('unread');
     this.path = [];
@@ -2179,7 +2414,7 @@ export class Browser {
     this.phone?.draw();
     const el = this.els.actionList;
     if (this.locksOff && this.view === this.before) {
-      for (const part of el.children) part.inert = !part.matches('.act-tiles, .act-sumbar');
+      for (const part of el.children) part.inert = !part.matches('.act-tiles, .act-sumbar, .act-gone');
       this.renderTiles();
       return;
     }
@@ -2255,9 +2490,8 @@ export class Browser {
   actionTiles(colors = this.actionColors()) {
     const actor = this.view.player;
     const stats = this.actionStats(this.view, this.handsFor(actor));
-    // (EXPLOIT shows the best reply, which was never solved)
-    const before = this.mode === 'exploit' ? null : this.compared();
-    const old = before && this.actionStats(before, before.players[actor].hands);
+    const old = this.oldShares(), { then, now } = (old && this.compared()) || {};
+    const waits = this.mode !== 'exploit' && this.awaitsWas();
     // Navigation lives in the history ribbon;
     // clicking a tile filters the grid to that action's range instead.
     const tiles = document.createElement('div');
@@ -2266,7 +2500,8 @@ export class Browser {
     const keys = actionKeys(this.view.actions);
     this.view.actions.forEach((a, k) => {
       const { share, combos, ev } = stats[k];
-      const was = old ? wasText(old[k].share, share, percent) : '';
+      const was = old ? wasText(old[k], share, percent) : '';
+      const small = waits ? '… →' : old ? arrowText(old[k], share, percent) : '';
       // in WHY the marked tile is the bet being explained
       const whyOn = this.mode === 'why' && !this.whyBlock();
       const sel = whyOn ? k === this.whyTarget() : this.actionFilter === k;
@@ -2281,13 +2516,13 @@ export class Browser {
       tile.style.textAlign = 'left';
       tile.dataset.tip = `${a.label}: average EV ${ev != null ? fmt(ev) : '—'}. ` +
         (evHint ? evHint + ' ' : '') +
-        (was ? `Taken ${was} of the time before your locks, ${percent(share)} with them. ` : '') +
+        (was ? `Taken ${was} of the time ${then}, ${percent(share)} ${now}. ` : '') +
         (whyOn ? (explains ? 'Click to have WHY explain this one. ' : '')
           : 'Click to show only the hands that take it. ') + `The arrow, or the key ${keys[k]}, goes to what happens after it.`;
       tile.innerHTML = `
         <div class="at-label">${sel ? `<span class="at-badge" aria-hidden="true">${whyOn ? 'why' : 'filter'}</span>` : ''}${esc(a.label)}</div>
         <div class="at-foot">
-          <span class="at-pct">${was ? `<small>${was} →</small> ` : ''}${percent(share)}</span>
+          <span class="at-pct">${small ? `<small>${small}</small> ` : ''}${percent(share)}</span>
           <span class="at-combos">${combos.toFixed(1)}<small>combos</small></span>
         </div>`;
       tile.addEventListener('click', () => {
@@ -2321,7 +2556,16 @@ export class Browser {
     const sumbar = document.createElement('div');
     sumbar.className = 'act-sumbar';
     sumbar.innerHTML = stats.map(({ share }, k) => `<i style="width:${(share * 100).toFixed(2)}%;background:${colors[k]}"></i>`).join('');
-    return [tiles, sumbar];
+    // what only the kept solve has, in words: one tile more would leave the
+    // others too narrow for their names
+    const gone = document.createElement('div');
+    gone.className = 'act-gone';
+    gone.dataset.tip = 'Only the kept solve has this here.';
+    if (old && this.was?.gone?.length) {
+      const before = this.actionStats(this.was.view, this.was.view.players[actor].hands);
+      gone.textContent = `Gone: ${this.was.gone.map(j => `${this.was.view.actions[j].label}, was ${percent(before[j].share)}`).join(' \u00b7 ')}`;
+    }
+    return [tiles, sumbar, gone];
   }
 
   /** Only the tiles again: the lock box under them keeps what is typed in it. */
@@ -2329,11 +2573,27 @@ export class Browser {
     this.phone?.draw();
     const row = this.els.actionList?.querySelector('.act-tiles');
     if (!row || this.view.node_type !== 'action') return;
-    const [tiles, bar] = this.actionTiles();
+    const [tiles, bar, gone] = this.actionTiles();
     // without the old numbers they can be lower, and what is under them would move
     if (this.locksOff) tiles.style.minHeight = `${row.offsetHeight}px`;
     this.els.actionList.querySelector('.act-sumbar').replaceWith(bar);
+    this.els.actionList.querySelector('.act-gone').replaceWith(gone);
     row.replaceWith(tiles);
+  }
+
+  /** Only the old numbers on the tiles, which come a moment after the rest: a
+   *  tile that is being pressed, or has the keyboard, stays. */
+  paintOld() {
+    this.phone?.draw();
+    const list = this.els.actionList, on = list?.querySelectorAll('.act-tile');
+    if (!on?.length || this.view.node_type !== 'action') return;
+    const [tiles, , gone] = this.actionTiles();
+    [...on].forEach((tile, k) => {
+      const now = tiles.children[k];
+      tile.dataset.tip = now.dataset.tip;
+      tile.querySelector('.at-pct').innerHTML = now.querySelector('.at-pct').innerHTML;
+    });
+    list.querySelector('.act-gone').textContent = gone.textContent;
   }
 
   /** DRILL HERE: PRACTICE deals hands at this decision. Only where it can: the
@@ -2977,6 +3237,7 @@ export class Browser {
    *  lowest value on the grid is red and "nothing to gain" read as a jam). */
   effMode() {
     if (this.mode === 'why') return this.whyShows() ? 'why' : 'strategy';
+    if (this.mode === 'change') return this.was?.view ? 'change' : 'strategy';
     if (this.mode !== 'exploit') return this.mode;
     return this.exploitReady() && this.exploit.player === this.exploit.exploiter
       ? 'strategy' : 'gain';
@@ -3794,6 +4055,10 @@ export class Browser {
       this.els.matrix.style.opacity = '.45';
       return;
     }
+    if (this.mode === 'change' && this.awaitsWas()) { // the same, until readWas has the answer
+      this.els.matrix.style.opacity = '.45';
+      return;
+    }
     this.els.matrix.style.opacity = '';
     const effMode = this.effMode();
     // WHY: the reason word sits bottom left, under the bar it names
@@ -3884,6 +4149,13 @@ export class Browser {
       const t = Math.min(1, g / gainMax);
       return `hsl(130 ${(25 + 40 * t).toFixed(0)}% ${(30 + 16 * t).toFixed(0)}%)`;
     };
+    // CHANGES: how much more or less often than in the kept solve
+    const was = effMode === 'change' ? this.was : null;
+    const change = was && {
+      most: { now: busiest(this.view.players[p].hands), was: was.most[p] },
+      of: this.view.node_type === 'action' && this.view.player === p
+        ? { same: was.same, only: this.actionFilter } : {},
+    };
     const evColor = (ev) => evHeat(ev, evRange);
     const eqColor = eqHeat;
     // render each combo as its own bottom-anchored vertical column
@@ -3924,6 +4196,7 @@ export class Browser {
         bars.style.alignItems = '';
         bars.style.flexDirection = '';
         bars.style.gap = '';
+        bars.style.background = '';
         fill.style.height = '0';
         cell.classList.toggle('empty', agg.present === 0 || agg.reach <= 1e-9);
         cell.classList.toggle('absent', agg.present === 0);
@@ -4084,6 +4357,26 @@ export class Browser {
             renderAgg(bars, fill, sub, agg.eq != null ? eqColor(agg.eq) : null,
               intensity, eqText, agg.reach);
           }
+        } else if (effMode === 'change') {
+          // the action that changed most: a bar as long as the change is big,
+          // under the name and behind the number, on a faint track; full for
+          // more often, hollow for less often. Vertical: a column per combo.
+          const pairs = this.wasPairs(i, j, p, pv);
+          const all = cellChange(pairs, change.most, change.of);
+          const bar = (c, combo) => {
+            const color = c?.text === 'new' ? '#3d3d3d' : c?.k != null ? colors[c.k] : '#f28c26';
+            const size = `${(c?.text === 'new' ? 100 : c?.text ? Math.min(100, Math.abs(c.by) * 100) : 0).toFixed(1)}%`;
+            return `<div${combo ? ` data-combo="${combo}" style="width:${(100 / pairs.length).toFixed(3)}%;height:${size};` : ` style="width:${size};`}` +
+              (c?.by < 0 && c.text ? `box-sizing:border-box;border:2px solid ${color}` : `background:${color}`) + '"></div>';
+          };
+          bars.style.opacity = 1;
+          bars.style.height = this.comboRows ? '100%' : '44%';
+          bars.style.alignItems = 'flex-end';
+          if (all?.by && all.text && !this.comboRows) bars.style.background = 'rgba(255,255,255,.07)';
+          bars.innerHTML = this.comboRows ? pairs.map(x => bar(cellChange([x], change.most, change.of), x.combo)).join('') : bar(all);
+          // (with a column per combo the number would be of none of them)
+          sub.textContent = all && !(this.comboRows && all.by) ? all.text : '';
+          cell.classList.toggle('empty', !all || all.text === 'gone');
         }
       }
     }
@@ -4097,6 +4390,7 @@ export class Browser {
     el.innerHTML = '';
     if (!this.view) return; // BROWSE controls are usable before any solve
     if (this.mode === 'why') { this.renderWhyLegend(el); return; }
+    if (this.effMode() === 'change') { this.renderChangeLegend(el); return; }
     if (this.mode === 'exploit') {
       const key = document.createElement('span');
       key.className = 'key';
@@ -4166,6 +4460,22 @@ export class Browser {
       note.textContent = `These are ${this.posLabel(this.player)}'s hands. ${this.posLabel(this.view.player)} acts here.`;
       el.appendChild(note);
     }
+  }
+
+  renderChangeLegend(el) {
+    const { actions, player, node_type } = this.view;
+    const keys = [];
+    const key = (html, dim) => keys.push(`<span class="key${dim ? ' dim' : ''}">${html}</span>`);
+    const acts = node_type === 'action' && player === this.player;
+    if (acts) {
+      const colors = this.actionColors(), only = this.actionFilter;
+      for (const k of only != null ? [only] : [...actions.keys()].reverse()) key(`<i style="background:${colors[k]}"></i>${esc(actions[k].label)}`);
+    } else {
+      key('<i style="background:#f28c26"></i>how often each hand gets here');
+    }
+    key('+23 = 52% now, was 29%. A hollow bar: less often. No number: about the same.', true);
+    if (node_type === 'action' && !acts) key(`These are ${esc(this.posLabel(this.player))}'s hands. ${esc(this.posLabel(player))} acts here.`, true);
+    el.innerHTML = keys.join('');
   }
 
   // ----- hands panel (hover-driven) -----
@@ -4407,7 +4717,7 @@ export class Browser {
 
     const d = this.cellHandData(i, j, { reply: eff === 'hands' });
     if (!d.cand.length) {
-      content.innerHTML = '<div class="dim" style="padding:10px 4px;font-size:11px">not in range</div>';
+      content.innerHTML = `<div class="dim" style="padding:10px 4px;font-size:11px">${esc(this.wasNote(i, j)) || 'not in range'}</div>`;
       return;
     }
     if (eff === 'hands' && this.phone) {
@@ -4489,10 +4799,11 @@ export class Browser {
   handTilesHtml({ cand, best, val, minReach, isActor, colors, acts }, mini = false) {
     // Layout: 2 columns up to 4 combos, 3 columns beyond.
     const cols3 = cand.length > 4;
+    const compare = !!this.was?.view && !best;
     const tiles = cand.map(([h, a, b, m]) =>
       this.handTile(h, a, b, isActor, colors, acts, cols3,
-        !m || h.reach < minReach, mini, best, val));
-    return `<div class="hand-tiles${cols3 ? ' cols3' : ''}">${tiles.join('')}</div>`;
+        !m || h.reach < minReach, mini, best, val, compare ? { hand: this.wasHand(a, b) } : null));
+    return `<div class="hand-tiles${cols3 ? ' cols3' : ''}${compare && !mini ? ' was' : ''}">${tiles.join('')}</div>`;
   }
 
   // ----- grid-hover popup: the HANDS view in miniature -----
@@ -4534,9 +4845,10 @@ export class Browser {
       return;
     }
     const d = this.cellHandData(i, j, { reply: true });
-    if (!d.cand.length) return this.hideHandPop();
+    const left = d.cand.length ? '' : this.wasNote(i, j); // a hand only the kept solve has here
+    if (!d.cand.length && !left) return this.hideHandPop();
     // WHY with nothing to show yet: say so, over the hand's strategy
-    const wait = this.mode === 'why' ? this.whyWaitNote() : '';
+    const wait = left || (this.mode === 'why' ? this.whyWaitNote() : '');
     pop.innerHTML = (wait ? `<div class="pop-note">${esc(wait)}</div>` : '') + this.handTilesHtml(d, true);
     this.popCell = cellEl;
     pop.classList.remove('hidden');
@@ -4556,11 +4868,15 @@ export class Browser {
     return compactAction(act).toUpperCase();
   }
 
-  handTile(h, a, b, isActor, colors, acts, compact, dimmed, mini = false, best = false, val = null) {
+  /** `was`: `{ hand }`, the same combo in the kept solve (null: it hardly gets
+   *  here there), when the two are compared. */
+  handTile(h, a, b, isActor, colors, acts, compact, dimmed, mini = false, best = false, val = null, was = null) {
     const name =
       `<span class="suit-${SUITS[suit(a)]}">${RANKS[rank(a)]}${SUIT_GLYPH[SUITS[suit(a)]]}</span>` +
       `<span class="suit-${SUITS[suit(b)]}">${RANKS[rank(b)]}${SUIT_GLYPH[SUITS[suit(b)]]}</span>`;
     let meta = best ? 'best reply' : (h.eq != null ? `${(h.eq * 100).toFixed(0)}% eq` : '');
+    // compared, a narrow tile has the name of a row above its numbers
+    const nums = html => (was && !mini ? `<span class="hl-n">${html}</span>` : html);
     let body;
     let heads = '';
     if (val) {
@@ -4569,7 +4885,9 @@ export class Browser {
       // player to act also gets what each action is worth.
       const isEq = val.mode === 'eq';
       const v = isEq ? h.eq : h.ev;
+      const said = x => (x == null ? '—' : isEq ? `${(x * 100).toFixed(1)}%` : fmt(x));
       const lines = [];
+      if (was) lines.push(`<div class="hand-line"><span class="hl-lab">was</span><span class="hl-ev">${said(isEq ? was.hand?.eq : was.hand?.ev)}</span></div>`);
       if (!isEq && isActor && h.evs) {
         for (let k = acts.length - 1; k >= 0; k--) {
           lines.push(`<div class="hand-line"><span class="hl-lab">${mini ? esc(this.miniLabel(acts[k])) : tileAction(acts[k])}</span>` +
@@ -4579,7 +4897,7 @@ export class Browser {
       const tip = isEq
         ? 'This hand\'s equity here: the colour and the number the grid shows in EQ.'
         : valueTip(this) || 'What this hand is worth here, in the same units as the pot: the colour and the number the grid shows in EV.' +
-          (lines.length ? ' Under it, what each action is worth to this hand.' : '');
+          (!isEq && isActor && h.evs ? ' Under it, what each action is worth to this hand.' : '');
       // the top line's small note gives the other number, not the same one twice
       if (isEq) meta = h.ev != null ? `EV ${fmt(h.ev)}` : '';
       // plain black letters on a bright colour, white on the others
@@ -4587,7 +4905,7 @@ export class Browser {
       const ink = bg && textOn(bg) === BLACK ? ' ink' : '';
       body = `<div class="htb-h val${compact ? ' short' : ''}${ink}"${bg ? ` style="background:${bg}"` : ''} data-tip="${tip}">` +
         `<div class="hand-lines"><div class="hand-line hv-main"><span class="hl-lab">${isEq ? 'Equity' : 'EV'}</span>` +
-        `<span class="hv-num">${v == null ? '—' : isEq ? (v * 100).toFixed(1) + '%' : fmt(v)}</span></div>` +
+        `<span class="hv-num">${said(v)}</span></div>` +
         `${lines.join('')}</div></div>`;
     } else if (isActor && h.strategy) {
       // Horizontal split, aggressive actions on the left; over it a small
@@ -4595,7 +4913,11 @@ export class Browser {
       // heads sit right above the numbers (in the popup: in the tile's top
       // line, which is just as close there).
       heads = `<span class="hl-f" data-tip="How often this hand takes each action.">how often</span>` +
+        (was ? '<span class="hl-w" data-tip="How often it took the action in the kept solve.">was</span>' : '') +
         `<span class="hl-ev" data-tip="${valueTip(this) || 'What each action is worth to this hand, in the same units as the pot.'}">EV</span>`;
+      // the same action's share in the kept solve
+      const before = k => was?.hand?.strategy[this.was.same[k]] ?? 0;
+      const wasCell = text => (was ? `<span class="hl-w">${text}</span>` : '');
       const segs = [];
       const lines = [];
       const ev = k => (h.evs && h.evs[k] != null ? fmt(h.evs[k]) : '—');
@@ -4612,25 +4934,40 @@ export class Browser {
       };
       const line = (k, f, off) =>
         `<div class="hand-line${off ? ' off' : ''}"><span class="hl-lab">${mini ? esc(this.miniLabel(acts[k])) : tileAction(acts[k])}</span>` +
-        `<span class="hl-f">${freqPct(f)}</span>` +
-        `<span class="hl-ev">${ev(k)}</span></div>`;
+        nums(`<span class="hl-f">${freqPct(f)}</span>` +
+          wasCell(was && this.was.same[k] == null ? 'new' : was?.hand ? freqPct(before(k)) : '—') +
+          `<span class="hl-ev">${ev(k)}</span>`) + '</div>';
       for (let k = acts.length - 1; k >= 0; k--) {
         const f = h.strategy[k];
         if (f < 0.001) {
-          // a best reply is one action: still list what the others are worth
-          if (best) lines.push(line(k, 0, true));
+          // a best reply is one action: still list what the others are worth;
+          // and an action the hand has given up since the kept solve
+          if (best || before(k) >= 0.001) lines.push(line(k, 0, true));
           continue;
         }
         segs.push(`<div style="flex:${f.toFixed(4)};background:${colors[k]}" ${segTip(k, f)}></div>`);
         lines.push(line(k, f, false));
       }
-      const headRow = mini ? '' : `<div class="hand-line hl-head"><span class="hl-lab"></span>${heads}</div>`;
+      for (const j of was?.hand ? this.was.gone : []) {
+        const act = this.was.view.actions[j], f = was.hand.strategy[j];
+        if (f < 0.001) continue;
+        lines.push(`<div class="hand-line off"><span class="hl-lab">${mini ? esc(this.miniLabel(act)) : tileAction(act)}</span>` +
+          nums(`<span class="hl-f">gone</span>${wasCell(freqPct(f))}<span class="hl-ev">—</span>`) + '</div>');
+      }
+      const headRow = mini ? '' : `<div class="hand-line hl-head"><span class="hl-lab"></span>${nums(heads)}</div>`;
       body = `<div class="htb-h${compact ? ' short' : ''}">` +
         `<div class="hseg-row">${segs.join('')}</div>` +
         `<div class="hand-lines">${headRow}${lines.join('')}</div></div>`;
     } else if (best) {
       body = `<div class="htb flat"><span>EV <b>${h.br_ev != null ? fmt(h.br_ev) : '—'}</b></span>` +
         `<span>gain <b>${h.gain != null ? fmt(h.gain) : '—'}</b></span></div>`;
+    } else if (was) {
+      const row = (name, now, then) => `<div class="hand-line"><span class="hl-lab">${name}</span>${nums(`<span class="hl-f">${now}</span><span class="hl-w">${then}</span>`)}</div>`;
+      const ev = x => (x?.ev != null ? fmt(x.ev) : '—'), eq = x => (x?.eq != null ? `${(x.eq * 100).toFixed(1)}%` : '—');
+      const here = this.was.at[this.player].get(comboIndex(a, b));
+      heads = '<span class="hl-f">now</span><span class="hl-w">was</span>';
+      body = `<div class="hand-lines flat">${mini ? '' : `<div class="hand-line hl-head"><span class="hl-lab"></span>${nums(heads)}</div>`}` +
+        row('gets here', freqPct(h.reach), freqPct(here?.reach)) + row('EV', ev(h), ev(was.hand)) + row('EQ', eq(h), eq(was.hand)) + '</div>';
     } else {
       body = `<div class="htb flat"><span>EV <b>${h.ev != null ? fmt(h.ev) : '—'}</b></span>` +
         `<span>EQ <b>${h.eq != null ? (h.eq * 100).toFixed(1) + '%' : '—'}</b></span></div>`;
@@ -4826,13 +5163,13 @@ export class Browser {
     const el = this.els.eqStats;
     if (!el) return;
     const { pot, tip } = this.eqrTerms();
-    const np = this.np, before = this.compared();
+    const np = this.np, old = this.compared();
     el.classList.toggle('multi', np > 2);
     el.innerHTML = this.everyPlayer().map(p => {
       // the COMPARE tab shows the same four numbers (range_compare.js)
       const { combos: r, ev: avgEv, eq: avgEq, eqr } = rangeStats(this.view.players[p].hands, pot);
-      const was = before ? wasText(rangeStats(before.players[p].hands).ev, avgEv, fmt) : '';
-      const evCell = `<span${was ? ` data-tip="${esc(this.posLabel(p))}'s average EV here: ${was} before your locks, ${fmt(avgEv)} with them."` : ''}>` +
+      const was = old ? wasText(rangeStats(old.view.players[p].hands).ev, avgEv, fmt) : '';
+      const evCell = `<span${was ? ` data-tip="${esc(this.posLabel(p))}'s average EV here: ${was} ${old.then}, ${fmt(avgEv)} ${old.now}."` : ''}>` +
         `<label>EV</label><div>${was ? `<small>${was} →</small> ` : ''}${avgEv != null ? fmt(avgEv) : '—'}</div></span>`;
       // Multiway: one row of numbers per player.
       if (np > 2) {
@@ -5156,6 +5493,11 @@ export class Browser {
   }
 
   summaryHtml(present, isActor, colors, acts) {
+    // the same combos in the kept solve
+    const at = this.was?.view ? this.was : null;
+    const before = at ? present.map(([, a, b]) => this.wasHand(a, b)).filter(Boolean) : [];
+    const old = isActor && mix(before), oldEv = rangeStats(before).ev;
+    const small = text => (text ? `<small class="was">${text}</small> ` : '');
     let reach = 0, weight = 0, ev = 0, evW = 0, eq = 0, eqW = 0;
     const freqs = acts.map(() => 0);
     const aev = acts.map(() => ({ n: 0, d: 0 }));
@@ -5176,7 +5518,7 @@ export class Browser {
       <div class="stat"><label>combos</label><div>${present.length}</div></div>
       <div class="stat"><label>weight</label><div>${weight.toFixed(1)}</div></div>
       <div class="stat"><label>avg EQ</label><div>${eqW > 0 ? (eq / eqW * 100).toFixed(1) + '%' : '—'}</div></div>
-      <div class="stat"><label>avg EV</label><div>${evW > 0 ? fmt(ev / evW) : '—'}</div></div>
+      <div class="stat"><label>avg EV</label><div>${evW > 0 ? small(oldEv != null && arrowText(oldEv, ev / evW, fmt)) + fmt(ev / evW) : '—'}</div></div>
     </div>`;
     if (!isActor || reach <= 0) return stats;
     const bar = `<div class="summary-bar">` + freqs.map((f, k) =>
@@ -5184,10 +5526,13 @@ export class Browser {
     const rows = acts.map((a, k) => {
       const f = reach > 0 ? freqs[k] / reach : 0;
       const e = aev[k].d > 0 ? fmt(aev[k].n / aev[k].d) : '—';
+      const was = old ? small(arrowText(old[at.same[k]], f, percent)) : '';
       return `<div class="summary-row"><span class="swatch" style="background:${colors[k]}"></span>` +
-        `<span class="lab">${esc(a.label)}</span><span class="num"><b>${(f * 100).toFixed(1)}%</b> · EV ${e}</span></div>`;
+        `<span class="lab">${esc(a.label)}</span><span class="num">${was}<b>${percent(f)}</b> · EV ${e}</span></div>`;
     }).join('');
-    return stats + bar + rows;
+    const gone = old ? at.gone.filter(j => old[j] >= 0.001).map(j => `<div class="summary-row"><span class="swatch"></span><span class="lab">${esc(at.view.actions[j].label)}</span>` +
+      `<span class="num">gone, was ${percent(old[j])}</span></div>`).join('') : '';
+    return stats + bar + rows + gone;
   }
 
   syncSegs() {
@@ -5217,7 +5562,8 @@ export class Browser {
     this.els.segMode.querySelectorAll('button').forEach(b => {
       b.classList.toggle('active', b.dataset.v === this.mode);
       if (b.dataset.v === 'why') b.style.display = np === 4 ? 'none' : '';
-      if (b.dataset.v === 'why' || b.dataset.v === 'exploit') b.disabled = !!this.sizes || this.locksOff; // they read the loaded solve
+      if (OF_THE_SOLVE.has(b.dataset.v)) b.disabled = !!this.sizes || this.locksOff;
+      if (b.dataset.v === 'change') b.classList.toggle('hidden', !this.canChange());
       // EQ, EXPLOIT and WHY say who the hands are up against
       const tips = MODE_TIPS[b.dataset.v];
       if (tips) b.dataset.tip = tips[np > 2 ? 1 : 0];

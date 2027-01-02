@@ -194,6 +194,13 @@ export const api = {
   resizeStop: id => req('POST', '/api/resize/stop', { id }),
   /** A node of one of those solves, in the shape of `node`. */
   resizeNode: (id, row, path) => req('POST', '/api/resize/node', { id, row, path }),
+  /** The kept solve (kept.js): what it is, null when none is. */
+  kept: () => req('GET', '/api/kept'),
+  /** Keep the open solve, or a save: `{ save, players }`. */
+  keep: (save = {}) => req('POST', '/api/kept', save),
+  keptDrop: () => req('POST', '/api/kept/drop'),
+  /** A decision of the open solve in the kept one: `view` in the shape of `node`. */
+  keptNode: path => req('POST', '/api/kept/node', { path }),
   pfBuild: (cfg, model, expected) => {
     const q = new URLSearchParams();
     if (model) q.set('multiway_model', model);

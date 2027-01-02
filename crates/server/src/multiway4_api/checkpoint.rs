@@ -362,6 +362,7 @@ pub(super) async fn load(
     let reading = crate::saves::reading(&path);
     crate::still_there(&path, &req.name)?;
     let _preparing = super::PREPARING.lock().await;
+    let room = crate::kept::make_room(&app).await;
     let loaded = tokio::task::spawn_blocking(move || {
         let _reading = reading;
         read_save(File::open(path).map_err(|e| e.to_string())?, limits)
@@ -370,6 +371,7 @@ pub(super) async fn load(
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
     replace_postflop(app, move |_, old| {
+        let _room = room;
         drop(old);
         Ok(install(
             loaded.game,

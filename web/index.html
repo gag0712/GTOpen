@@ -257,8 +257,9 @@
               <button id="btn-save" class="btn">save</button>
             </div>
             <div class="btn-row">
-              <select id="load-select" data-tip="Your saved solves, the newest first, with size and day. Pick one to load or delete it."><option value="">saved solves…</option></select>
+              <select id="load-select" data-tip="Your saved solves, the newest first, with size and day. Pick one to load, compare or delete it."><option value="">saved solves…</option></select>
               <button id="btn-load" class="btn">load</button>
+              <button id="btn-compare" class="btn hidden" data-tip="Keeps this save beside the solve that is open, so BROWSE shows at every decision what is different. The open solve stays as it is.">compare</button>
               <button id="btn-delete" class="btn danger hidden" disabled data-tip="Deletes this save for good, after a question. The solve that is open stays open.">delete</button>
             </div>
           </div>
@@ -287,7 +288,7 @@
           <button data-v="0" class="active" data-tip="Whose hands the grid shows. It switches to the player to act each time you move along the line above.">OOP</button><button data-v="1" data-tip="Whose hands the grid shows. It switches to the player to act each time you move along the line above.">IP</button>
         </div>
         <div class="seg" id="seg-mode">
-          <button data-v="strategy" class="active" data-tip="Cells split into action colors by frequency; brightness = how much of the hand reaches this node.">STRAT</button><button data-v="ev" data-tip="EV measures what a hand gains over giving up the pot. Folding is worth 0.00. With chip EV, winning the whole pot earns its value less any rake. Colors rank the hands shown from lowest to highest EV. Bar height shows how much of the hand reaches this node.">EV</button><button data-v="eq" data-tip="Equity at showdown vs the opponent's current range if all betting stopped. Compare with EV to see which hands over/under-realize their equity.">EQ</button><button data-v="exploit" data-tip="The best play for the player whose hands are showing, against the other player as that player plays now, locks included. It needs no solve. Lock how someone plays, then read here what beats it. The number is what each hand gains.">EXPLOIT</button><button data-v="why" data-tip="Why each hand bets: what the bet gains over a check, split into value, bluff, denial and draw. The colored part of a hand is how often it bets. Hover a hand for its gains and costs.">WHY</button>
+          <button data-v="strategy" class="active" data-tip="Cells split into action colors by frequency; brightness = how much of the hand reaches this node.">STRAT</button><button data-v="ev" data-tip="EV measures what a hand gains over giving up the pot. Folding is worth 0.00. With chip EV, winning the whole pot earns its value less any rake. Colors rank the hands shown from lowest to highest EV. Bar height shows how much of the hand reaches this node.">EV</button><button data-v="eq" data-tip="Equity at showdown vs the opponent's current range if all betting stopped. Compare with EV to see which hands over/under-realize their equity.">EQ</button><button data-v="exploit" data-tip="The best play for the player whose hands are showing, against the other player as that player plays now, locks included. It needs no solve. Lock how someone plays, then read here what beats it. The number is what each hand gains.">EXPLOIT</button><button data-v="why" data-tip="Why each hand bets: what the bet gains over a check, split into value, bluff, denial and draw. The colored part of a hand is how often it bets. Hover a hand for its gains and costs.">WHY</button><button data-v="change" class="hidden" data-tip="What changed since the kept solve. A hand shows the action that changed most, in its color: +23 means 23% of the time more often than before (52%, was 29%), −8 and a hollow bar mean less often. Hands without a number play about the same.">CHANGES</button>
         </div>
         <div class="view-menu-wrap">
           <button id="view-menu-btn" class="view-menu-btn" data-tip="Vertical = per-combo columns; horizontal = combined bar.">▦ display ▾</button>
@@ -319,6 +320,7 @@
         <!-- on a phone all of this opens over the page, one thing at a time (js/phone_browse.js) -->
         <header id="phone-head" class="phone-only"></header>
         <div id="phone-tools" class="phone-only"></div>
+        <div id="phone-kept" class="phone-only"><p id="phone-kept-says"></p></div>
         <section class="panel" id="panel-eqchart" tabindex="0" data-tip="Hands sorted weakest to strongest (x = % of range, y = equity vs the opponent's range). A line hugging the top-right has the nut advantage. Hover the chart for the hand at each percentile.">
           <div class="eqchart-wrap">
             <canvas id="equity-chart" width="620" height="232"></canvas>

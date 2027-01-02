@@ -26,9 +26,9 @@ assert.deepEqual([0, 0.003, 0.005, 0.764, 0.994, 0.996, 1].map(roughPct), ['0%',
   const many = [...three, act('bet', 'Bet 6.9 (125%)'), act('allin', 'All-in 97.5 (1773%)')];
   assert.deepEqual(actionButtons(many, many.map(() => stats[0]), colors).map(b => b.name + b.size),
     ['Check', 'Bet 33%', 'Bet 75%', 'Bet 125%', 'All-in']);
-  // the play from before the locks stands beside what changed
-  const was = actionButtons(three, stats, colors, [{ share: 0.3 }, { share: 0.7664 }, { share: 0.1 }]).map(b => b.was);
-  assert.deepEqual(was, ['30.0%', '', '10.0%']);
+  // the play from before the locks, or of the kept solve, stands beside what changed
+  const was = actionButtons(three, stats, colors, [0.3, 0.7664, null]).map(b => b.was);
+  assert.deepEqual(was, ['30.0% →', '', 'new']);
 }
 
 // ---- the list behind the three dots ----

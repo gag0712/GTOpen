@@ -366,6 +366,7 @@ async fn rejected_model_does_not_even_access_session_or_stop_path() {
         report_queue: Default::default(),
         why: Default::default(),
         resize: Default::default(),
+        kept: Default::default(),
         hands: Default::default(),
         flops: Default::default(),
         share: Default::default(),

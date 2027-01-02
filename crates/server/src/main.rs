@@ -37,6 +37,7 @@ mod card;
 #[cfg(feature = "gpu")]
 mod card_ready;
 mod hands;
+mod kept;
 #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
 mod metal;
 mod multiway4_api;
@@ -319,6 +320,8 @@ struct AppState {
     why: why::WhyState,
     /// Browse's "other bet sizes": the newest request and its solved menus.
     resize: resize::ResizeState,
+    /// Browse's KEEP TO COMPARE: the solve that was put aside.
+    kept: kept::KeptState,
     /// My Hands: the run that checks played hands against their flop solves.
     hands: hands::HandsState,
     /// Practice on a new flop every hand: the round and its solved flops.
@@ -1495,6 +1498,7 @@ async fn build_spot(
     // dropped below. A solve goes over to full numbers as it starts, where
     // they fit (`solve_in_full`).
     let storage = storage_policy().budget_storage();
+    let room = kept::make_room(&state).await;
     let cap_mb = mem_cap_mb()
         + old_arena_credit_mb(&state)
         + multiway_api::arena_credit_mb()
@@ -1517,6 +1521,7 @@ async fn build_spot(
     #[cfg(test)]
     let _mw = multiway_api::MW_TEST_LOCK.lock().await;
     replace_postflop(state, move |app, old| {
+        let _room = room;
         let room_mb = cap_mb - arena_mb - tree_mb;
         let last = old.and_then(|old| last_answer(old, &spot, room_mb));
         let mut solver = Solver::with_storage(Arc::new(spot), storage);
@@ -1601,6 +1606,7 @@ async fn start_solve(
     State(state): State<Arc<AppState>>,
     Json(req): Json<SolveRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let _room = kept::make_room(&state).await;
     let mut without_locks = None;
     if !lock_unpoisoned(&state.status).busy() {
         // SAVE has the solver until its file is written. That is waited for
@@ -2889,6 +2895,7 @@ async fn pf_build(
     solver::preflop::validate_config(&cfg).map_err(bad_request)?;
     // stop AND join a running preflop solve before replacing the session
     pf_stop_and_join(&state, options.expected.as_deref()).await?;
+    state.kept.let_go();
     let built = tokio::task::spawn_blocking(move || {
         let eq = preflop_equity();
         let mut built = solver::preflop::PreflopSolver::new(cfg, eq)?;
@@ -3222,6 +3229,7 @@ async fn pf_solve(
     Json(req): Json<PfSolveRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     pf_solve_start(&state, req)?;
+    state.kept.let_go();
     let app = state.clone();
     let _ = tokio::task::spawn_blocking(move || share::make_way(&app)).await;
     Ok(Json(serde_json::json!({"ok": true})))
@@ -5178,6 +5186,7 @@ fn claim_report_with_variants(
     };
     drop(r);
     share::make_way(state);
+    state.kept.let_go();
     Ok(())
 }
 
@@ -7957,6 +7966,7 @@ async fn load_solve(
     // probe spot (tree, no arenas) coexists with the old session; the loaded
     // arenas are allocated after the old ones are freed.
     let storage = storage_policy().budget_storage();
+    let room = kept::make_room(&state).await;
     let cap_mb = mem_cap_mb()
         + old_arena_credit_mb(&state)
         + multiway_api::arena_credit_mb()
@@ -7999,7 +8009,7 @@ async fn load_solve(
     #[cfg(test)]
     let _mw = multiway_api::MW_TEST_LOCK.lock().await;
     replace_postflop(state, move |app, old| {
-        let _reading = reading;
+        let (_room, _reading) = (room, reading);
         drop(old);
         let room = |bytes| probe_arena_mb + bytes as f64 / 1e6 <= cap_mb;
         let mut solver = Solver::load_with_room(&path_str, storage, room)?;
@@ -8270,6 +8280,7 @@ async fn main() {
         report_queue: Default::default(),
         why: Default::default(),
         resize: Default::default(),
+        kept: Default::default(),
         flops: Default::default(),
         hands: Default::default(),
         share: Default::default(),
@@ -8293,6 +8304,7 @@ async fn main() {
         .route("/api/why/progress", get(why::why_progress))
         .route("/api/why/against", post(why::why_against))
         .merge(resize::routes())
+        .merge(kept::routes())
         .route("/api/lock", post(lock_node))
         .route(
             "/api/profile_locks",
