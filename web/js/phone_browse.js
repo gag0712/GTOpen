@@ -16,7 +16,7 @@
 import { cellInfo } from './cards.js';
 import { cardChip, compactAction, fmt, shortAction } from './browse.js';
 import { rangeStats } from './range_compare.js';
-import { wasText } from './without_locks.js';
+import { arrowText } from './without_locks.js';
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -41,24 +41,29 @@ export const TOOLS = [
   { part: 'best', name: 'Find best size', says: 'for the bet here', needs: '#bestsize-browse:not(.hidden)', two: true },
   { part: 'sizes', name: 'Other bet sizes', says: 'compare them here', needs: '#resize-browse:not(.hidden)' },
   { part: 'drill', name: 'Drill here', says: 'practice this spot', needs: '.drill-here' },
+  { part: 'kept', name: 'Keep to compare', says: b => (b.kept ? 'a solve is kept' : 'see what a change does'),
+    off: b => (b.kept || b.keepBtn.style.display !== 'none' ? '' : b.np === 4 ? 'not with four players' : 'not now') },
 ];
 
 /** The words under a tool's name, and whether it can be opened. */
 export function toolState(tool, browser, find) {
   const off = tool.off?.(browser) ||
     (tool.needs && !find(tool.needs) ? (tool.two && browser.np > 2 ? 'two players only' : 'not at this point') : '');
-  return { off: !!off, says: off || (tool.now && find(tool.now)?.textContent) || tool.says };
+  const says = typeof tool.says === 'function' ? tool.says(browser) : tool.says;
+  return { off: !!off, says: off || (tool.now && find(tool.now)?.textContent) || says };
 }
 
 /** The buttons of the actions: [{ name, size, share, was, color, tip }]. With
- *  more than three there is no room for the size, so a bet is named by it. */
+ *  more than three there is no room for the size, so a bet is named by it.
+ *  `old`: how often each was taken in what it is compared with (`oldShares`). */
 export function actionButtons(actions, stats, colors, old = null) {
   const few = actions.length <= 3, percent = x => `${(x * 100).toFixed(1)}%`;
   return actions.map((a, k) => {
     const { share, ev } = stats[k], size = /\((\d+(?:\.\d+)?%)\)\s*$/.exec(a.label)?.[1] || '';
     return {
       name: few ? shortAction(a.label) : compactAction(a), size: few ? size : '',
-      share: percent(share).slice(0, -1), was: old ? wasText(old[k].share, share, percent) : '', color: colors[k],
+      share: percent(share).slice(0, -1), color: colors[k],
+      was: old ? arrowText(old[k], share, percent) : '',
       tip: `${a.label}: taken ${percent(share)} of the time here, average EV ${ev != null ? fmt(ev) : '—'}. A tap goes to what happens after it.`,
     };
   });
@@ -78,6 +83,7 @@ export function initPhoneBrowse(browser, { onPhone }) {
   const moved = [
     ...[...view.querySelectorAll('.view-menu-wrap')].map(el => [el, foot]),
     ...[browser.locksBar, $('villain-locks'), $('trust-panel')].map(el => [el, $('action-list'), 'before']),
+    ...[browser.keptNote, browser.keepBtn].map(el => [el, $('phone-kept')]),
     [browser.els.legend, now, 'after'],
   ].map(([el, at, how = 'append']) => ({ el, at, how, home: document.createComment('') }));
   // tips that speak of the mouse or of a part that is elsewhere here
@@ -147,7 +153,7 @@ export function initPhoneBrowse(browser, { onPhone }) {
     const all = browser.cellHandData(i, j, { reply: true }), agg = browser.cellAgg(i, j, browser.player);
     if (!(agg.reach > 1e-9)) {
       const hidden = all.cand.some(([h]) => h.reach > 1e-9);
-      return `<div class="ph-row">${name}<span class="ph-wait">${hidden ? 'Your filters leave this hand out.' : 'This hand does not get here.'}</span></div>`;
+      return `<div class="ph-row">${name}<span class="ph-wait">${hidden ? 'Your filters leave this hand out.' : esc(browser.wasNote(i, j)) || 'This hand does not get here.'}</span></div>`;
     }
     const num = (text, says, color = '') => `<span class="ph-num"><b>${text}</b><small>${color && `<i style="background:${color}"></i>`}${esc(says)}</small></span>`;
     const taken = strat => strat.map((f, k) => [f, k]).reverse().filter(([f]) => f >= 0.0005);
@@ -189,15 +195,16 @@ export function initPhoneBrowse(browser, { onPhone }) {
       write(dock, !v ? '' : street ? `<button type="button" class="ph-deal" data-deal>Pick the ${street} card</button>` : `<div class="ph-end">${esc(browser.endWords())}</div>`);
       return;
     }
-    const p = v.player, before = browser.mode === 'exploit' ? null : browser.compared();
-    const buttons = actionButtons(v.actions, browser.actionStats(v, browser.handsFor(p)), browser.actionColors(),
-      before && browser.actionStats(before, before.players[p].hands));
+    const stats = browser.actionStats(v, browser.handsFor(v.player));
+    const buttons = actionButtons(v.actions, stats, browser.actionColors(), browser.oldShares());
     const taken = browser.line[browser.path.length], why = browser.mode === 'why' && !browser.whyBlock() ? browser.whyTarget() : -1;
     dock.style.setProperty('--n', buttons.length > 4 ? Math.ceil(buttons.length / 2) : buttons.length);
+    // three or four in one row are too narrow for the old number in front of the new one: above it
+    dock.classList.toggle('stack', buttons.length === 3 || buttons.length === 4);
     write(dock, buttons.map((a, k) =>
       `<button type="button" class="ph-act${taken?.type === 'action' && taken.index === k ? ' taken' : ''}" data-act="${k}" style="background:${a.color}" data-tip="${esc(a.tip)}">` +
       `<span>${esc(a.name)}${a.size ? ` <small>${a.size}</small>` : ''}</span>` +
-      `<b>${a.was ? `<small>${a.was} → </small>` : ''}${a.share}<small>%</small>${k === why ? '<em>why</em>' : ''}</b></button>`).join(''));
+      `<b>${a.was ? `<small>${a.was} </small>` : ''}${a.share}<small>%</small>${k === why ? '<em>why</em>' : ''}</b></button>`).join(''));
   }
 
   /** At the deal the cards open from the line by themselves, once. */
@@ -220,7 +227,8 @@ export function initPhoneBrowse(browser, { onPhone }) {
     paintBar(v);
     paintHand(v);
     paintActions(v);
-    $('phone-more').classList.toggle('on', browser.lockCount() > 0 || browser.filtersActive());
+    $('phone-more').classList.toggle('on', browser.lockCount() > 0 || browser.filtersActive() || !!browser.kept);
+    write($('phone-kept-says'), browser.kept ? '' : esc(browser.keepBtn.dataset.tip));
     if (part) { if (part === 'hand' && !browser.selectedCell) close(); else paintHead(); }
     paintDeal(v);
   }

@@ -659,8 +659,11 @@ pub fn load_with_room(
         hdr.exploit_pct_pot = None;
     }
     // (nothing but the locks is read yet: those of models are locks too)
-    let locked = !s.locks.is_empty() || hdr.models.is_some();
-    s.solved_with_locks = locked && hdr.without_locks != Some(SavedPlay::Averages);
+    s.solved_with_locks = match !s.locks.is_empty() || hdr.models.is_some() {
+        true => hdr.without_locks != Some(SavedPlay::Averages),
+        // (locks that were taken off since: the file does not name them)
+        false => s.locks_moved,
+    };
     if let Kind::Small { traces } = kind {
         if let Some(models) = hdr.models.take() {
             let mut play = ModelPlay::new(&s, &models).load(&mut r)?;

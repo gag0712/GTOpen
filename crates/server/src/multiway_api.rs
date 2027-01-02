@@ -750,6 +750,7 @@ async fn build(
     Json(mut req): Json<MwSpotRequest>,
 ) -> Result<Json<MwTreeInfo>, ApiError> {
     let cfg = spot_config(&req).map_err(bad_request)?;
+    let room = crate::kept::make_room(&app).await;
     req.seats = cfg.seats.clone();
     // Validate, then swap: the new spot is built and sized before the loaded
     // one is touched, so a refused build leaves an unsaved solve intact.
@@ -775,6 +776,7 @@ async fn build(
         )));
     }
     crate::replace_postflop(app, move |_, old| {
+        let _room = room;
         drop(old);
         let solver = MwSolver::new(Arc::new(spot), Storage::Compressed);
         install(solver, info.clone(), "ready", Some(req), None, false);
@@ -852,6 +854,7 @@ async fn solve(
         .transpose()
         .map_err(bad_request)?;
     let (solver_for_wait, expected_gen) = session_solver_with_gen()?;
+    let room = crate::kept::make_room(&app).await;
     let mut without_locks = None;
     if !running() {
         // SAVE has the solver until its file is written. That is waited for
@@ -863,6 +866,7 @@ async fn solve(
     }
     let app_start = app.clone();
     tokio::task::spawn_blocking(move || -> Result<(), ApiError> {
+        let _room = room;
         let _ending = lock_unpoisoned(&MW.ending);
         let prev_worker = {
             let mut g = lock_unpoisoned(&MW.session);
@@ -1697,6 +1701,32 @@ fn standing(st: &MwStatus) -> String {
     )
 }
 
+/// The open solve, and a name for it as it stands.
+pub(crate) fn open_solve() -> Result<(Arc<Mutex<MwSolver>>, String), ApiError> {
+    let (solver, gen) = session_solver_with_gen()?;
+    let st = lock_unpoisoned(&MW.status);
+    if st.session_gen != gen {
+        return Err(crate::why::conflict("Another spot was opened since then."));
+    }
+    Ok((solver, standing(&st)))
+}
+
+/// The accuracy of the open solve as it was solved, also while its locks are
+/// others by now.
+pub(crate) fn solved_pct(s: &MwSolver) -> Option<f64> {
+    let st = lock_unpoisoned(&MW.status);
+    match s.locks_moved() {
+        true => st.unlocked_pct,
+        false => st.measured(s),
+    }
+}
+
+/// Memory (MB) the open spot takes, 0 when none is open.
+pub(crate) fn open_mb() -> f64 {
+    let st = lock_unpoisoned(&MW.status);
+    st.tree.as_ref().map_or(0.0, |t| t.arena_mb)
+}
+
 pub(crate) fn still_open(state: &str) -> bool {
     let st = lock_unpoisoned(&MW.status);
     st.state != "running" && standing(&st) == state
@@ -2209,6 +2239,7 @@ async fn load(
     // Vet the file (header, algo, tree node limit, RAM cap, exact payload length)
     // BEFORE dropping the loaded spot so a bad/truncated/oversized save cannot
     // destroy unsaved work.
+    let room = crate::kept::make_room(&app).await;
     let cap = ram_cap_mb()
         + arena_credit_mb()
         + crate::old_arena_credit_mb(&app)
@@ -2237,7 +2268,7 @@ async fn load(
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
     crate::replace_postflop(app, move |_, old| {
-        let _reading = reading;
+        let (_room, _reading) = (room, reading);
         drop(old);
         let t0 = Instant::now();
         let f = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;

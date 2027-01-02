@@ -23,10 +23,20 @@ use crate::{
     cfr::Solver,
     query::{LockMode, PathStep, PROFILE_LABEL},
     tree::{KIND_ACTION, KIND_CHANCE, SENTINEL},
+    without_locks::KeepsPlay,
 };
 
 /// A node's lock state: (sigma, label), or None when unlocked.
 pub(crate) type LockValue = Option<(Vec<f32>, String)>;
+
+/// What a solve was solved with (`LockHistory::solved`).
+#[derive(Default)]
+pub(crate) struct SolvedWith {
+    pub(crate) locks: HashMap<u32, Vec<f32>>,
+    pub(crate) labels: HashMap<u32, String>,
+    /// "Trust the read", with two players.
+    pub(crate) trust: Option<f32>,
+}
 
 /// Undo + redo entries kept at most.
 pub(crate) const MAX_EDITS: usize = 100;
@@ -34,6 +44,9 @@ pub(crate) const MAX_EDITS: usize = 100;
 /// tree can exceed this on its own; it then lands without an undo entry and
 /// the older entries are dropped (they would no longer replay in order).
 pub(crate) const MAX_BYTES: usize = 256 << 20;
+/// Bytes of locks that `LockHistory::solved` holds at most: a player model on a
+/// flop can have as many as the solve itself.
+const MAX_SOLVED_BYTES: usize = 16 << 20;
 
 /// `M`: the player model that is on, one for each of three players.
 pub(crate) struct LockEdit<M> {
@@ -51,6 +64,9 @@ pub struct LockHistory<M = Option<Arc<crate::query::PlayerModel>>> {
     pub(crate) redo: Vec<LockEdit<M>>,
     /// Open edit: each touched node's value before its first change.
     pub(crate) journal: Option<HashMap<u32, LockValue>>,
+    /// While the locks are others than those the averages answer
+    /// (`locks_moved`): the ones they do, unless nobody knows them any more.
+    pub(crate) solved: Option<SolvedWith>,
 }
 
 impl<M> LockHistory<M> {
@@ -61,6 +77,21 @@ impl<M> LockHistory<M> {
     pub(crate) fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
+    }
+
+    /// What a solve was solved with is about to change.
+    pub(crate) fn keep_solved(
+        &mut self,
+        locks: &HashMap<u32, Vec<f32>>,
+        labels: &HashMap<u32, String>,
+        trust: Option<f32>,
+    ) {
+        let bytes: usize = locks.values().map(|sigma| sigma.len() * 4).sum();
+        self.solved = (bytes <= MAX_SOLVED_BYTES).then(|| SolvedWith {
+            locks: locks.clone(),
+            labels: labels.clone(),
+            trust,
+        });
     }
 
     /// Drop the oldest undo entries until both bounds hold.
@@ -134,7 +165,9 @@ impl Solver {
         self.journal_lock(idx);
         // a hard lock replaces a running fit at the node
         self.fits.remove(&idx);
-        self.locks_moved |= self.locks.get(&idx) != Some(&sigma);
+        if self.locks.get(&idx) != Some(&sigma) {
+            self.locks_move();
+        }
         self.locks.insert(idx, sigma);
         self.lock_labels.insert(idx, label);
     }
@@ -142,10 +175,46 @@ impl Solver {
     /// Remove a lock; true if the node was locked.
     pub(crate) fn take_lock(&mut self, idx: u32) -> bool {
         self.journal_lock(idx);
+        if self.locks.contains_key(&idx) {
+            self.locks_move();
+        }
         self.lock_labels.remove(&idx);
-        let was_locked = self.locks.remove(&idx).is_some();
-        self.locks_moved |= was_locked;
-        was_locked
+        self.locks.remove(&idx).is_some()
+    }
+
+    /// Call it before the locks change.
+    pub(crate) fn locks_move(&mut self) {
+        if !self.locks_moved {
+            self.lock_history
+                .keep_solved(&self.locks, &self.lock_labels, self.trust);
+            self.locks_moved = true;
+        }
+    }
+
+    /// What `look` finds in the solve as it was solved: with the locks its
+    /// averages answer, in the place of those there are now. None when they
+    /// changed since and nobody knows the old ones any more (the solve was
+    /// saved in between, or they are a large player model).
+    pub fn as_solved<R>(&mut self, look: impl FnOnce(&Solver) -> R) -> Option<R> {
+        if !self.locks_moved {
+            return Some(look(self));
+        }
+        let mut solved = match self.answers_without_locks() {
+            true => SolvedWith::default(),
+            false => self.lock_history.solved.take()?,
+        };
+        self.swap_solved(&mut solved);
+        let found = look(self);
+        self.swap_solved(&mut solved);
+        self.lock_history.solved = Some(solved);
+        Some(found)
+    }
+
+    fn swap_solved(&mut self, other: &mut SolvedWith) {
+        std::mem::swap(&mut self.locks, &mut other.locks);
+        std::mem::swap(&mut self.lock_labels, &mut other.labels);
+        std::mem::swap(&mut self.trust, &mut other.trust);
+        self.locks_moved = !self.locks_moved;
     }
 
     fn journal_lock(&mut self, idx: u32) {
@@ -186,7 +255,7 @@ impl Solver {
 
     /// Set a node's lock state directly, bypassing the journal.
     fn restore_lock(&mut self, idx: u32, v: LockValue) {
-        self.locks_moved = true;
+        self.locks_move();
         match v {
             Some((sigma, label)) => {
                 // a hard lock replaces a running fit at the node

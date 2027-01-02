@@ -204,7 +204,7 @@ pub(crate) fn action_views(s: &MwSolver, node_idx: u32) -> Vec<ActionView> {
 
 /// One HistoryStep per node along the path, plus the current node, along with
 /// the browsed node index and dealt cards (structural tree walk only).
-pub(super) fn build_history(
+pub(crate) fn build_history(
     s: &MwSolver,
     path: &[PathStep],
 ) -> Result<(Vec<HistoryStep>, u32, Dealt), String> {

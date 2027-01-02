@@ -34,6 +34,9 @@ reads is ([Browse while a solve runs](browse-and-page.md#browse-while-a-solve-ru
 With `also_without_locks: "if_quick"` or `"yes"` it also has the same decision
 before the locks, as `without_locks`, and `/api/hand_runouts` reads that play with
 `without_locks: true` ([LOCKS ON / OFF](browse-and-page.md#locks-on--off)).
+`/api/kept` holds a solve aside and reads it at the decision on screen, with two
+players or three ([what changed between two
+solves](browse-and-page.md#what-changed-between-two-solves)).
 
 ## Bet sizes
 

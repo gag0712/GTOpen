@@ -362,7 +362,7 @@ impl MwSolver {
             })
         });
         if done {
-            self.solved_with_locks = self.has_locks();
+            self.set_locks_moved(false);
         } else {
             self.iteration -= 1;
             self.locks_moved = moved;
@@ -1350,12 +1350,14 @@ impl MwSolver {
     pub(super) fn set_locks_moved(&mut self, moved: bool) {
         self.locks_moved = moved;
         if !moved {
+            self.lock_history.solved = None;
             self.solved_with_locks = self.has_locks();
         }
     }
 
     /// Mark locks as pending a restart.
     pub fn mark_locks_moved(&mut self) {
+        self.lock_history.solved = None;
         self.locks_moved = true;
     }
 

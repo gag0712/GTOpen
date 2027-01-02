@@ -458,12 +458,14 @@ impl Solver {
     /// What the averages hold answers the locks there are now.
     pub(crate) fn took_in_locks(&mut self) {
         self.locks_moved = false;
+        self.lock_history.solved = None;
         self.solved_with_locks = self.has_locks();
     }
 
     /// Mark locks as pending a restart (used if a device update refuses them
     /// and the solve falls back to the CPU).
     pub fn mark_locks_moved(&mut self) {
+        self.lock_history.solved = None;
         self.locks_moved = true;
     }
 

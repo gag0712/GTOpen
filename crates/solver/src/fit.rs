@@ -674,7 +674,7 @@ impl Solver {
         if self.model.is_some() && self.read_villain().is_none() {
             self.model = None;
         }
-        self.locks_moved = true;
+        self.locks_move();
         self.fits.insert(
             idx,
             FitConstraint::new(canon, p, target, bounty, mass, pot, label),

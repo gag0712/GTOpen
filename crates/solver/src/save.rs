@@ -402,6 +402,11 @@ impl Solver {
     /// With "trust the read" below 100% the level and the free villain go
     /// with it, so that it is the same game that goes on.
     pub fn save_small(&self, path: &str, exploit_pct: Option<f64>) -> Result<(), String> {
+        replace_file(path, |w| self.write_small(w, exploit_pct))
+    }
+
+    /// The same save into anything that takes bytes, such as memory.
+    pub fn write_small(&self, w: &mut impl Write, exploit_pct: Option<f64>) -> Result<(), String> {
         let tree = &self.spot.config.tree;
         let rnr = self.rnr_active();
         let without_locks = SavedPlay::of(self);
@@ -434,17 +439,15 @@ impl Solver {
                 free: self.free_in_force().is_some(),
             });
         }
-        replace_file(path, |w| {
-            w.write_all(magic).map_err(|e| e.to_string())?;
-            write_header(w, &header)?;
-            let traces = has_traces(magic);
-            Played::all(self)
-                .try_for_each(|play| pack::write(&play, self.algo, self.iteration, traces, w))?;
-            match kept {
-                Some(kept) => pack_play(&Played::of(self), |node| kept.play.at(self, node), w),
-                None => Ok(()),
-            }
-        })
+        w.write_all(magic).map_err(|e| e.to_string())?;
+        write_header(w, &header)?;
+        let traces = has_traces(magic);
+        Played::all(self)
+            .try_for_each(|play| pack::write(&play, self.algo, self.iteration, traces, w))?;
+        match kept {
+            Some(kept) => pack_play(&Played::of(self), |node| kept.play.at(self, node), w),
+            None => Ok(()),
+        }
     }
 
     /// The free villain a save holds: the one in force. One the next round
@@ -539,7 +542,15 @@ impl Solver {
         room: impl FnOnce(u64) -> bool,
     ) -> Result<Solver, String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        let mut r = BufReader::new(file);
+        Solver::read_from(BufReader::new(file), storage, room)
+    }
+
+    /// `load_with_room` from anything that gives bytes, such as memory.
+    pub fn read_from(
+        mut r: impl Read,
+        storage: Storage,
+        room: impl FnOnce(u64) -> bool,
+    ) -> Result<Solver, String> {
         let mut magic = [0u8; 10];
         r.read_exact(&mut magic).map_err(|e| e.to_string())?;
         if !known_magic(&magic) {
@@ -620,8 +631,11 @@ impl Solver {
         solver.model = header.model.map(Arc::new);
         solver.positions = header.positions;
         solver.locks_moved = header.locks_moved.unwrap_or(false);
-        solver.solved_with_locks =
-            solver.has_locks() && header.without_locks != Some(SavedPlay::Averages);
+        solver.solved_with_locks = match solver.has_locks() {
+            true => header.without_locks != Some(SavedPlay::Averages),
+            // (locks that were taken off since: the file does not name them)
+            false => solver.locks_moved,
+        };
         solver.trust = header.trust.map(SavedTrust::level);
         if free.is_some() {
             solver.sync_free_arenas(solver.rnr_active());
@@ -671,12 +685,7 @@ impl Solver {
     }
 
     /// Read one arena section into `store`, an arena of player `p`.
-    fn read_arena(
-        &self,
-        r: &mut BufReader<std::fs::File>,
-        store: &Store,
-        p: usize,
-    ) -> Result<(), String> {
+    fn read_arena(&self, r: &mut impl Read, store: &Store, p: usize) -> Result<(), String> {
         let mut len_bytes = [0u8; 8];
         r.read_exact(&mut len_bytes).map_err(|e| e.to_string())?;
         let len = u64::from_le_bytes(len_bytes) as usize;

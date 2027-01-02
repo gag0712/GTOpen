@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use solver::{
     multiway::{self, MwSolver, MwSpot, MwSpotConfig},
     multiway4::{Mw4Solver, Mw4Spot, Mw4SpotConfig, Mw4TreeConfig},
@@ -189,6 +189,91 @@ fn through_file(s: &Solver, tag: &str, room: bool) -> Solver {
     back
 }
 
+/// A copy of `s` as it was solved, written by itself in the form of a small
+/// save and read back from memory.
+fn kept_solve(s: &mut Solver) -> Option<Solver> {
+    let aside = s.kept_slot().take();
+    let mut bytes = Vec::new();
+    let wrote = s.as_solved(|s| s.write_small(&mut bytes, None));
+    *s.kept_slot() = aside;
+    wrote?.unwrap();
+    Some(Solver::read_from(&bytes[..], Storage::Compressed, |_| panic!("no other play")).unwrap())
+}
+
+/// KEEP TO COMPARE puts a solve aside with the locks its averages answer, also
+/// when others were set before somebody thought of keeping it.
+#[test]
+fn a_solve_is_kept_with_the_locks_it_was_solved_with() {
+    let river = [a(0), a(0), card("3h")];
+    let mut s = two_players(Storage::F32);
+    rounds(&mut s, 60);
+    let before = views(&mut s);
+    let same = |s: &mut Solver, was: &[Value]| {
+        let (own, moved) = (views(s), s.locks_moved());
+        let mut kept = kept_solve(s).expect("nobody knows its locks");
+        same_play(&views(&mut kept), was, true);
+        assert!(kept.kept().is_none() && !kept.locks_moved());
+        // ... and the open one has its locks still
+        assert_eq!((views(s), s.locks_moved()), (own, moved));
+    };
+    same(&mut s, &before);
+    s.lock_node(&river, range(&[0.2, 0.8]), "river".into())
+        .unwrap();
+    same(&mut s, &before);
+    s.keep_play(None, |_| true);
+    rounds(&mut s, 30);
+    let with = views(&mut s);
+    same(&mut s, &with);
+
+    // one more lock, another play of the first and none at all, one by one
+    s.lock_node(&[a(0)], range(&[0.9, 0.1]), "turn".into())
+        .unwrap();
+    same(&mut s, &with);
+    s.lock_node(&river, range(&[0.6, 0.4]), "river".into())
+        .unwrap();
+    same(&mut s, &with);
+    s.clear_all_locks();
+    same(&mut s, &with);
+    // solved without any: there is nothing else to show
+    rounds(&mut s, 30);
+    let without = views(&mut s);
+    same(&mut s, &without);
+
+    // the same in a save from between a lock and the next solve ...
+    s.lock_node(&river, range(&[0.2, 0.8]), "river".into())
+        .unwrap();
+    let mut early = through_file(&s, "kept-early", true);
+    assert!(early.locks_moved());
+    same(&mut early, &without);
+    // ... but not when it had others before: the file does not name them
+    rounds(&mut s, 30);
+    s.clear_all_locks();
+    let mut late = through_file(&s, "kept-late", true);
+    assert!(kept_solve(&mut late).is_none());
+    rounds(&mut late, 1);
+    assert!(kept_solve(&mut late).is_some());
+}
+
+/// The same with a player model and the level it is trusted at.
+#[test]
+fn a_solve_is_kept_with_its_player_model() {
+    let mut s = two_players(Storage::F32);
+    rounds(&mut s, 60);
+    let stats = serde_json::from_value(json!({
+        "cbet": [80, 80, 80], "fold_to_bet": [70, 70, 70], "raise_bet": 5, "donk": 5,
+    }));
+    s.lock_profile(1, &stats.unwrap(), None).unwrap();
+    s.set_trust(Some(0.6)).unwrap();
+    rounds(&mut s, 30);
+    let with = views(&mut s);
+    s.clear_profile_locks();
+    s.set_trust(Some(0.2)).unwrap();
+    let mut kept = kept_solve(&mut s).unwrap();
+    assert_eq!((kept.read_villain(), kept.trust()), (Some(1), Some(0.6)));
+    same_play(&views(&mut kept), &with, true);
+    assert!(s.locks.is_empty() && s.trust() == Some(0.2) && s.locks_moved());
+}
+
 #[test]
 fn a_save_holds_both_plays() {
     let mut s = two_players(Storage::F32);
@@ -263,6 +348,31 @@ fn three_players() {
         same_play(&kept, &before, saved);
     }
     assert_eq!(views(&mut s), own);
+
+    // put aside by itself: with the locks it was solved with (`as_solved`)
+    let kept = |s: &mut MwSolver| -> Option<Vec<Value>> {
+        s.kept_slot().take();
+        let mut bytes = Vec::new();
+        s.as_solved(|s| multiway::save::save_small(s, None, &mut bytes))?
+            .unwrap();
+        let (mut kept, _) = multiway::save::load(&bytes[..], Storage::Compressed).unwrap();
+        assert!(kept.kept().is_none() && !kept.locks_moved());
+        Some(views(&mut kept))
+    };
+    same_play(&kept(&mut s).unwrap(), &own, true);
+    s.lock_node(&[], range(&[0.1, 0.9]), "two".into()).unwrap();
+    s.lock_node(&[a(0)], range(&[0.5, 0.5]), "one".into())
+        .unwrap();
+    same_play(&kept(&mut s).unwrap(), &own, true);
+    let now = views(&mut s);
+    assert!(s.locks_moved() && s.locks.len() == 2 && now[0]["locked"] == true);
+    s.clear_all_locks();
+    same_play(&kept(&mut s).unwrap(), &own, true);
+    // ... which a save does not say
+    let mut file = Vec::new();
+    multiway::save::save_small(&s, None, &mut file).unwrap();
+    let (mut loaded, _) = multiway::save::load(&file[..], Storage::F32).unwrap();
+    assert!(kept(&mut loaded).is_none());
 }
 
 #[test]

@@ -959,6 +959,8 @@ impl Refinement {
             block.swap(parent);
         }
         parent.solved_with_locks |= parent.has_locks();
+        // (where they moved, this part answers others than the rest)
+        parent.lock_history.solved = None;
         let average_epoch = parent.average_epoch;
         if parent.iteration == 0 && average_epoch == 0 {
             parent.average_epoch = 1;
