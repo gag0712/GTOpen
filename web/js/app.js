@@ -1,6 +1,6 @@
 // App bootstrap: tabs, the Setup/Solve Postflop page, browser wiring.
 
-import { api, toast, normalizeError, spotPlayers, isThreeWay, spotPlayerCount, isMultiway, hasFourPlayers, hasFourGpu } from './api.js';
+import { api, toast, normalizeError, onOpenedElsewhere, spotPlayers, isThreeWay, spotPlayerCount, isMultiway, hasFourPlayers, hasFourGpu } from './api.js';
 import { createSeatSizing, fourDeadCards, fourTreeText, fourComputeText, watchFourEstimate, renderFourResults, enableFourEngine } from './four_players.js';
 import { RangeEditor } from './range_editor.js';
 import { initRangeCopy, toRoom } from './range_copy.js';
@@ -973,6 +973,7 @@ let lastFailure = null;
 
 function reportError(e, retry = null, prefix = '') {
   const err = normalizeError(e);
+  if (err.gone) retry = null; // another spot is open now: SAVE again would write that one
   lastFailure = { message: prefix ? `${prefix} · ${err.message}` : err.message, retry };
   $('error-text').textContent = lastFailure.message;
   $('error-retry').classList.toggle('hidden', !retry);
@@ -1356,7 +1357,8 @@ async function buildTree({ quiet = false, sure = false, solving = false } = {}) 
   // copy), so every discard question names them. Editing a field never
   // raises a modal on its own (the run line carries it).
   if (!sure && state.saved) await refreshSaves(); // is it still there?
-  const locks = state.built && !sure ? await api.locks().catch(() => null) : [];
+  const locks = state.built && !sure ? await api.locks().catch(e => (e.gone ? e : null)) : [];
+  if (locks?.gone) { reportError(locks); return false; } // the questions below would be about the wrong spot
   const lockNote = locks === null
     ? ' Node locks could not be checked and will be discarded if any exist.'
     : locks.length
@@ -1655,6 +1657,8 @@ async function pollStatus(epoch = statusPollEpoch) {
     state.builtSpot = st.spot_request;
   }
   state.running = busy;
+  // the page took its solve for finished: another window goes on with it. It is followed to its end from here on
+  if (st.state === 'running' && state.solved) { state.solved = state.saved = false; solveTarget = null; }
   browser.followSolve(st, solveTarget); // before anything is read below: it counts as this accurate
   browser.subgame?.main(st);
   $('mem-info').textContent = st.tree ? detailLine(st.tree, st) : '';
@@ -1684,7 +1688,7 @@ async function pollStatus(epoch = statusPollEpoch) {
       const measured = st.exploit_pct > 0 || st.history?.length ? `exploitability ${st.exploit_pct.toFixed(3)}% pot` : 'accuracy not measured yet';
       toast(`solve ${st.state} — ${measured}${st.fit_note ? ` · ${st.fit_note}` : ''}`);
       if ($('view-browse').classList.contains('active')) browser.reread();
-    }
+    } else if (browser.outdated()) browser.reread(); // one that another window started, and that has ended already
     if (state.polling !== null) stopPolling(epoch);
   }
   maybeOpenBrowse(st);
@@ -1716,6 +1720,32 @@ async function pollStatus(epoch = statusPollEpoch) {
   // Browse was opened before its solve was there, or before the page knew of it
   if (browser.waiting && browser.onScreen() && state.built && !state.building && !state.loading) browser.refresh();
 }
+
+// Another spot was opened outside this page: in a second window, on a phone or
+// by a program. The one this page shows is gone, so Browse starts over with the
+// new one. SETUP stays as it is: somebody may be writing there.
+onOpenedElsewhere(async () => {
+  statusPollEpoch++; // a status on its way is of the spot before, or of another number of players
+  browser.reset();
+  browser.waiting = true;
+  state.solved = state.saved = false;
+  labCheckedFor = browseOpener = solveTarget = null;
+  await api.detectSpot(await serverLevel);
+  const st = await api.status().catch(() => null);
+  if (st?.tree) {
+    state.solved = st.iteration > 0 && (st.state === 'done' || st.state === 'stopped'); // no news of this page's
+    toast('Another spot was opened in another window or by a program. Browse shows that one now.');
+  }
+  startPolling();
+});
+
+/** An idle page asks nothing. Whoever comes back to it may have opened another
+ *  spot elsewhere, or solved this one on. */
+function lookAgain() {
+  if (!document.hidden && !firstPoll && state.polling === null && !state.building && !state.loading) startPolling();
+}
+window.addEventListener('focus', lookAgain);
+document.addEventListener('visibilitychange', lookAgain);
 
 let chartHistory = []; // last drawn data, for redraws on tab switch / resize
 let chartLayout = null;
@@ -1967,7 +1997,8 @@ async function mayGo(what) {
   // (state.solved is false mid-run, so the unsaved check below can't fire).
   // Node locks go with it, also those set before the first iteration;
   // if the check fails, ask rather than assuming there are no locks.
-  const locks = state.built ? await api.locks().catch(() => null) : [];
+  const locks = state.built ? await api.locks().catch(e => (e.gone ? e : null)) : [];
+  if (locks?.gone) { reportError(locks); return false; } // these questions would be about the wrong one
   const lockNote = locks === null
     ? ' Node locks could not be checked and will be discarded if any exist.'
     : locks.length

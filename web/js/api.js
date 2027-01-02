@@ -48,8 +48,44 @@ export function normalizeError(e) {
   return new Error(summarize(String(e)) || 'unknown error');
 }
 
-async function req(method, url, body, { binary, ...more } = {}) {
+// One postflop spot is open at a time, and a second window, a phone or a program
+// can open another one. Every answer names the open one (`x-spot`, level 99).
+// What is asked of the spot this page shows goes out with its name, and is
+// refused once another one is open: a lock would go into that one, and SAVE
+// would write it under the name meant for the one before.
+let spot = null;   // the name, null until an answer has said it
+let moving = 0;    // this page opens a spot itself, or goes over to one that was opened elsewhere
+let moves = 0;     // how often it has: what was asked before that says nothing new about the name
+let openedElsewhere = async () => {};
+/** `f` takes the page to a spot that was opened outside it. It is called before
+ *  the answer that told of it is used, and the old name stays until it is done. */
+export const onOpenedElsewhere = f => { openedElsewhere = f; };
+
+/** An answer named the open spot; `asked` is `moves` when the question went out. */
+function hear(name, asked) {
+  if (!name || name === spot || moving || asked !== moves) return;
+  if (spot === null) { spot = name; return; }
+  moving++;
+  openedElsewhere().catch(() => {}).finally(() => { spot = name; moving--; moves++; });
+}
+
+/** `req` about the spot this page shows, and no other one. */
+const spotReq = (method, url, body, more) => req(method, url, body, { ...more, named: true });
+
+/** A request that opens a spot in its place. */
+async function openSpot(url, body) {
+  moving++;
+  try {
+    const out = await spotReq('POST', url, body);
+    spot = null; // the next answer names it
+    return out;
+  } finally { moving--; moves++; }
+}
+
+async function req(method, url, body, { binary, named, ...more } = {}) {
   const opts = { method, headers: {}, ...more };
+  const meant = named ? spot : null, asked = moves;
+  if (meant) opts.headers['x-spot'] = meant;
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
@@ -60,9 +96,13 @@ async function req(method, url, body, { binary, ...more } = {}) {
   } catch {
     throw new ApiError(0, 'server unreachable', url);
   }
+  const open = res.headers?.get?.('x-spot');
+  hear(open, asked);
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new ApiError(res.status, summarize(text), url);
+    const e = new ApiError(res.status, summarize(text), url);
+    e.gone = res.status === 409 && !!meant && open !== meant; // not done: the spot it was for is not open any more
+    throw e;
   }
   try {
     if (binary) return await res.arrayBuffer();
@@ -103,13 +143,13 @@ let fourAsked = null;
 function fourNode(ask) {
   fourAsked?.abort();
   fourAsked = new AbortController();
-  return req('POST', postflop('node', 4), ask, { signal: fourAsked.signal });
+  return spotReq('POST', postflop('node', 4), ask, { signal: fourAsked.signal });
 }
 
 // Three-player spots predate the lock routes. Only those older servers may lack them.
 async function readLocks(route, fallback) {
   const n = players;
-  try { return await req('GET', postflop(route, n)); }
+  try { return await spotReq('GET', postflop(route, n)); }
   catch (e) { if (n === 3 && e?.status === 404) return fallback; throw e; }
 }
 
@@ -150,27 +190,27 @@ export const api = {
   estimateFour: cfg => req('POST', postflop('estimate', 4), cfg),
   async buildSpot(cfg) {
     const n = spotPlayerCount(cfg);
-    const info = await req('POST', postflop('spot', n), cfg);
+    const info = await openSpot(postflop('spot', n), cfg);
     setSpotPlayers(n);
     return info;
   },
-  solve: ({ engine, algorithm, ...opts }) => req('POST', postflop('solve'), {
+  solve: ({ engine, algorithm, ...opts }) => spotReq('POST', postflop('solve'), {
     ...opts,
     ...(players > 2 && engine ? { engine } : {}),
     ...(players > 2 && algorithm ? { algorithm } : {}),
   }),
-  stop: () => req('POST', postflop('stop')),
-  subgameSolve: opts => req('POST', '/api/subgame/solve', opts),
+  stop: () => spotReq('POST', postflop('stop')),
+  subgameSolve: opts => spotReq('POST', '/api/subgame/solve', opts),
   /** How far the solve's play from `path` on is from perfect: { pct, hands, state },
    *  `pct` null beside other work. Hanging up ends it. Level 74. */
-  subgameLook: (path, signal) => req('POST', '/api/subgame/look', { path }, { signal }),
+  subgameLook: (path, signal) => spotReq('POST', '/api/subgame/look', { path }, { signal }),
   subgameStatus: () => req('GET', '/api/subgame/status'),
-  subgameStop: () => req('POST', '/api/subgame/stop'),
-  subgameUndo: () => req('POST', '/api/subgame/undo'),
+  subgameStop: () => spotReq('POST', '/api/subgame/stop'),
+  subgameUndo: () => spotReq('POST', '/api/subgame/undo'),
   status: () => players === 3 ? req('GET', postflop('status')).then(mwStatus) : req('GET', postflop('status')),
   version: () => req('GET', '/api/version'),
   /** Name the two players of the loaded two-player spot (labels only, no rebuild). */
-  setPositions: positions => req('POST', '/api/spot/positions', { positions }),
+  setPositions: positions => spotReq('POST', '/api/spot/positions', { positions }),
   // `light`: only the strategy is wanted. A three-player node can then leave
   // out its EVs, which take minutes at the flop of a big solve. `before`: the
   // same decision before the locks comes along as `without_locks`, where there
@@ -178,14 +218,14 @@ export const api = {
   node(path, { light = false, before = null } = {}) {
     const ask = { path, ...(before && { also_without_locks: before }) };
     return players === 4 ? fourNode(ask)
-      : req('POST', postflop('node'), players === 3 && light ? { ...ask, strategy_only: true } : ask);
+      : spotReq('POST', postflop('node'), players === 3 && light ? { ...ask, strategy_only: true } : ask);
   },
-  exploit: (path, exploiter) => req('POST', postflop('exploit'), { path, exploiter }),
+  exploit: (path, exploiter) => spotReq('POST', postflop('exploit'), { path, exploiter }),
   /** Why a bet (action `target`) gains over the check, hand by hand; `groups`
    *  labels the other player's hands, with three players every player's. Not for four. */
-  why: (path, target, groups) => req('POST', players === 3 ? '/api/mw/why' : '/api/why', { path, target, groups }),
+  why: (path, target, groups) => spotReq('POST', players === 3 ? '/api/mw/why' : '/api/why', { path, target, groups }),
   whyProgress: () => req('GET', players === 3 ? '/api/mw/why/progress' : '/api/why/progress'),
-  whyAgainst: (path, target, hands, groups) => req('POST', '/api/why/against', { path, target, hands, groups }),
+  whyAgainst: (path, target, hands, groups) => spotReq('POST', '/api/why/against', { path, target, hands, groups }),
   /** Solve on from a decision with other sizes, one solve per menu ("33 75"):
    *  { path, solve, menus, by_itself }. By itself only what takes a moment
    *  starts. The solve name identifies the two- or three-player session. */
@@ -244,7 +284,7 @@ export const api = {
   practiceFlops: spot => req('POST', '/api/practice/flops', { spot }),
   practiceFlopsEnd: round => req('POST', '/api/practice/flops/end', { round }),
   async practiceFlopsOpen(solve) {
-    const out = await req('POST', '/api/practice/flops/open', { solve });
+    const out = await openSpot('/api/practice/flops/open', { solve });
     setSpotPlayers(2);
     return out;
   },
@@ -278,18 +318,18 @@ export const api = {
   // player's earlier decisions on the line as solved; 'all' = all players'
   // (all an older server knows)
   lock: (path, mode, label, keep = false) =>
-    req('POST', postflop('lock'), { path, mode, label, ...keepLine(keep) }),
-  fit: (path, freqs, label, keep = false) => req('POST', '/api/fit', { path, freqs, label, ...keepLine(keep) }),
-  fitCancel: (path = null) => req('POST', '/api/fit/cancel', { path }),
-  fits: () => req('GET', '/api/fits'),
+    spotReq('POST', postflop('lock'), { path, mode, label, ...keepLine(keep) }),
+  fit: (path, freqs, label, keep = false) => spotReq('POST', '/api/fit', { path, freqs, label, ...keepLine(keep) }),
+  fitCancel: (path = null) => spotReq('POST', '/api/fit/cancel', { path }),
+  fits: () => spotReq('GET', '/api/fits'),
   lockHistory: () => readLocks('locks/history', { undo: [], redo: [] }),
-  lockUndo: () => req('POST', postflop('locks/undo')),
-  lockRedo: () => req('POST', postflop('locks/redo')),
+  lockUndo: () => spotReq('POST', postflop('locks/undo')),
+  lockRedo: () => spotReq('POST', postflop('locks/redo')),
   profileLocks: (player, stats, aggressor, pot_type = null, name = null) =>
-    req('POST', postflop('profile_locks'), { player, stats, aggressor, pot_type, name }),
+    spotReq('POST', postflop('profile_locks'), { player, stats, aggressor, pot_type, name }),
   profileLocksClear: (player = null) =>
-    req('DELETE', postflop('profile_locks') + (player != null ? `?player=${player}` : '')),
-  trust: trust => req('POST', '/api/trust', { trust }),
+    spotReq('DELETE', postflop('profile_locks') + (player != null ? `?player=${player}` : '')),
+  trust: trust => spotReq('POST', '/api/trust', { trust }),
   reportsRun: body => req('POST', '/api/reports/run', body),
   // run now, or wait in line while another report runs (server level 14)
   reportsQueue: body => req('POST', '/api/reports/queue', body),
@@ -305,21 +345,21 @@ export const api = {
   reportsLines: (name, line) => req('POST', '/api/reports/lines', { name, line }),
   reportsCombos: (name, ids) => req('POST', '/api/reports/combos', { name, ids }, { binary: true }),
   reportsDelete: name => req('POST', '/api/reports/delete', { name }),
-  unlock: path => req('POST', postflop('unlock'), { path }),
+  unlock: path => spotReq('POST', postflop('unlock'), { path }),
   locks: () => readLocks('locks', []),
   locksList: () => readLocks('locks/list', { locks: [], profile: [0, 0] }),
-  locksClear: () => req('POST', postflop('locks/clear')),
-  runouts: path => req('POST', '/api/runouts', { path }),
+  locksClear: () => spotReq('POST', postflop('locks/clear')),
+  runouts: path => spotReq('POST', '/api/runouts', { path }),
   /** One hand ("AsKs") on every runout from `path` on (server level 65), in the
    *  solve or as it was `before` the locks. */
-  handRunouts: (path, player, hand, before = false) => req('POST', '/api/hand_runouts',
+  handRunouts: (path, player, hand, before = false) => spotReq('POST', '/api/hand_runouts',
     { path, player, hand, ...(before && { without_locks: true }) }),
   parseRange: text => req('POST', '/api/range/parse', { text }),
   presets: () => req('GET', '/api/presets'),
-  save: name => req('POST', postflop('save'), { name }),
+  save: name => spotReq('POST', postflop('save'), { name }),
   /** Load a saved solve; `n` is how many players it has (from `saves`). */
   async load(name, n = 2) {
-    const out = await req('POST', postflop('load', n), { name });
+    const out = await openSpot(postflop('load', n), { name });
     setSpotPlayers(n);
     return out;
   },

@@ -1230,16 +1230,22 @@ export class Browser {
     if (running && this.onScreen() && !this.sizes && rereadDue(due)) this.reread();
   }
 
+  /** A solve has ended since the numbers on screen were read. */
+  outdated() {
+    const { st, ended } = this.live;
+    return !!st && ended != null && solvesEnded(st) > ended;
+  }
+
   renderLiveNote() {
     const el = this.liveNoteEl;
     if (!el) return;
-    const { st, target, shown, ended } = this.live;
+    const { st, target, shown } = this.live;
     const even = neverSolved(st);
     // after a lock change the line about the locks stands there (renderStaleNote)
     const text = !st || !this.view || this.staleSolve() || this.sizes ? ''
       // (with another spot in SETUP the button would solve that one)
       : even ? `This spot is not solved yet: ${this.view.locked ? 'your lock shows here, but without one ' : ''}every action is played equally often.${this.solveInfo?.().drift ? '' : ' Press SOLVE.'}`
-        : liveNote(st, target, shown, ended != null && solvesEnded(st) > ended);
+        : liveNote(st, target, shown, this.outdated());
     if (el._text === text) return;
     el._text = text;
     el.style.display = text ? 'flex' : 'none';
@@ -1408,6 +1414,12 @@ export class Browser {
         }
       } catch (e) {
         if (late()) return; // superseded: a newer refresh owns the UI
+        if (e.gone) { // another spot is open: app.js takes Browse there, and reads it then
+          this.loadingNode = false;
+          this.waiting = true;
+          this.recheck?.();
+          return;
+        }
         if (sizes && e.status === 409) { // a lock or a solve since, or another window
           toast(`${e.detail} This is the solve again.`, true);
           this.backToSolve();
@@ -3063,7 +3075,7 @@ export class Browser {
         stale = true; // user navigated / toggled player / left exploit mid-flight
       }
     } catch (e) {
-      this.fail(e);
+      if (!e.gone) this.fail(e); // (gone with its spot: the page says so and starts over)
       this.els.matrix.style.opacity = ''; // un-dim; grid keeps its last paint
     }
     finally { this._exploitLoading = false; }

@@ -196,8 +196,8 @@ shows how the hands play first and the EVs when they are worked out.
   another spot. `followSolve` does it when a solve runs or has ended, also one
   that ended while another tab was open. A reply that was asked for before it can
   come after it: `_keptEra` tells, and such a reply is neither kept nor waited for.
-- Another window (a phone beside the PC) can lock and solve without this page
-  hearing of it. So after a step to a kept decision the page asks once the clicks
+- Another window (a phone beside the PC) can lock and solve the open spot without
+  this page hearing of it. So after a step to a kept decision the page asks once the clicks
   have stopped for 400 ms whether `solve` and `state` are still the same. Asking
   at every step made fast clicks wait behind each other.
 - Nothing is kept or read ahead while a solve runs, and nothing read ahead with
@@ -357,6 +357,28 @@ said what it holds, so that nothing flashes up while a page loads.
 - An empty size box says in grey what it means: "all-in" with All-in ticked and
   a raise still allowed there, else "no raise", "no 3-bet" or "no 4-bet"
   (`without` in `preflop_sizing.js`).
+
+## More than one window
+
+A second window, a phone or a program (an agent with `skills/gtopen`) can open
+another spot while the page shows the one before. `node tools/test_two_windows.mjs`.
+
+- What the page asks of the spot it shows goes through `spotReq` in `api.js`,
+  which sends the name of that spot along ([x-spot](postflop.md)). A new function
+  there that reads or changes the open spot needs it too. Without it a lock went into
+  the other spot, SOLVE solved that one on, and SAVE wrote it under the name
+  meant for the old one.
+- Any answer can tell of the other spot. `onOpenedElsewhere` in `app.js` then
+  takes the page over: Browse starts over, the page says so, and SETUP stays as it
+  is. Until that is done requests keep the old name, so that what was pressed for
+  the old spot is refused. Such an error has `gone`: no RETRY, and a decision
+  that is refused is read again instead of reported.
+- A spot the page opens itself goes through `openSpot`, or it would count as
+  another window's. BUILD and LOAD are refused as well when the page did not know
+  of the spot they would close: its questions were about the old one.
+- An idle page asks nothing, so it looks once when somebody comes back to it
+  (`lookAgain`). That also finds a solve of the same spot that runs or has ended
+  in another window.
 
 ## Where Browse's numbers come from
 

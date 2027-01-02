@@ -9,6 +9,13 @@ the same gate even across player counts. GET `/api/saves` lists all formats
 as `{name, players, bytes, saved, rev}`, the newest first. Two files with the same
 name can have different counts. The page also reads older servers' separate lists.
 
+Every answer under `/api/` names the open spot in the header `x-spot`
+(`open_spot.rs`, server level 99). A request that sends the name back is only for
+that spot: once another one is open it gets 409 "Another spot was opened since
+then." and nothing is done. Without the header a request is for whatever is open.
+The name changes with every build and load, also of the same spot. What the page
+does with it: [More than one window](browse-and-page.md#more-than-one-window).
+
 ## Two players
 
 `/api/spot` (build; refuses over-budget trees), `/api/solve`, `/api/status`,

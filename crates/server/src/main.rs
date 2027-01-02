@@ -41,6 +41,7 @@ mod hands;
 mod metal;
 mod multiway4_api;
 mod multiway_api;
+mod open_spot;
 mod other_sites;
 mod page_files;
 mod pipeline;
@@ -289,9 +290,10 @@ fn yield_to_browse() {
 #[derive(Default)]
 struct AppState {
     session: Mutex<Option<Session>>,
-    /// How many two-player spots were opened, counted while `session` is held.
-    /// Practice names the open one by it: the place of a solve in memory would
-    /// not do, since the next solve often gets it.
+    /// Goes up with every postflop spot that is opened, for a two-player one
+    /// while `session` is held. The open one is named by it (`open_spot`,
+    /// Practice): the place of a solve in memory would not do, since the next
+    /// solve often gets it.
     opened: std::sync::atomic::AtomicU64,
     /// Held by whoever ends a postflop solve until it has ended: a new spot
     /// waits for that, as the solve still writes into the status they share.
@@ -1470,6 +1472,8 @@ async fn replace_postflop_beside<T: Send + 'static>(
         let old = stop_current(&app, true);
         multiway_api::drop_session();
         multiway4_api::drop_session();
+        // (not before: until here it is still the old one that is read)
+        app.opened.fetch_add(1, Ordering::Relaxed);
         app.why.forget_aside();
         app.resize.forget();
         install(&app, old)
@@ -8435,6 +8439,10 @@ async fn main() {
         .merge(multiway_api::routes())
         .merge(multiway4_api::routes())
         .fallback_service(serve_dir)
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            open_spot::name_it,
+        ))
         .layer(axum::middleware::from_fn(page_files::keep_only_the_same))
         .layer(axum::middleware::from_fn(other_sites::refuse))
         .with_state(state);

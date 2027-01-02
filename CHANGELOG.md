@@ -2,6 +2,13 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.148.3 - 2027-01-03
+
+- GTOpen open in two windows, on the computer and on a phone, or used by an AI agent: when another spot is opened there, Browse says so and shows that one. Until now it went on as if nothing had happened. A click could show the new flop beside the old pot and the old positions, and EXPLOIT said "Cannot read properties of undefined".
+- SAVE, SOLVE, STOP and locks are only for the spot you see. If another one was opened in the meantime, GTOpen now does nothing and tells you. Until now SAVE wrote the other spot under the name you typed, SOLVE went on with the other one, and a lock went into it. BUILD TREE and LOAD no longer close a spot of another window without asking.
+- When you come back to a window, Browse shows the newest numbers of a solve that was started in another one, and follows one that still runs.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.148.2 - 2027-01-02
 
 - Flops with three players take a little less time to the same accuracy. On 37 random flops, 5% fewer rounds in all to 0.3% of the pot and 9% fewer to 0.2%. A round takes as long as before. Wide ranges gain most. With narrow ranges, as in a 3-bet pot, the gain is small, and a few flops take up to 16% more rounds.
