@@ -183,4 +183,29 @@ mod tests {
         // the files of the page have no name: a browser keeps them
         assert_eq!(ask(&r, "/js/app.js", "", none).await.1, "");
     }
+
+    /// A page that asks while a spot is put in its place finds nothing open. It
+    /// stayed like that when the spot had the name it was told then.
+    #[tokio::test]
+    async fn a_spot_has_another_name_than_nothing_had_before_it() {
+        let _guard = multiway_api::MW_TEST_LOCK.lock().await;
+        let app = Arc::new(AppState::default());
+        let name = |app: &AppState| solve_name(app.opened.load(Ordering::Relaxed));
+        for opens in [true, false] {
+            let old = name(&app);
+            let put = crate::replace_postflop(app.clone(), move |app, _| {
+                let meanwhile = name(app);
+                opens
+                    .then_some(meanwhile)
+                    .ok_or("the file ends early".into())
+            });
+            match put.await {
+                Ok(axum::Json(meanwhile)) => {
+                    assert!(opens && meanwhile != old && meanwhile != name(&app))
+                }
+                Err((_, why)) => assert!(!opens && why == "the file ends early"),
+            }
+            assert_ne!(name(&app), old);
+        }
+    }
 }

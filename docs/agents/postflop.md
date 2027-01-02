@@ -13,8 +13,10 @@ Every answer under `/api/` names the open spot in the header `x-spot`
 (`open_spot.rs`, server level 99). A request that sends the name back is only for
 that spot: once another one is open it gets 409 "Another spot was opened since
 then." and nothing is done. Without the header a request is for whatever is open.
-The name changes with every build and load, also of the same spot. What the page
-does with it: [More than one window](browse-and-page.md#more-than-one-window).
+The name changes with every build and load, also of the same spot. Nothing is open
+while a spot is put in its place, which can take seconds, and that has a name of
+its own. So a page that asked then hears of the new spot too. What the page does
+with it: [More than one window](browse-and-page.md#more-than-one-window).
 
 ## Two players
 

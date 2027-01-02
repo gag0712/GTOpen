@@ -101,7 +101,8 @@ async function req(method, url, body, { binary, named, ...more } = {}) {
   if (!res.ok) {
     const text = await res.text().catch(() => '');
     const e = new ApiError(res.status, summarize(text), url);
-    e.gone = res.status === 409 && !!meant && open !== meant; // not done: the spot it was for is not open any more
+    // the spot it was for is not open any more: it was refused for that, or it failed and this page shows another one by now
+    e.gone = !!meant && (meant !== spot || (res.status === 409 && open !== meant));
     throw e;
   }
   try {

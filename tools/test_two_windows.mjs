@@ -67,12 +67,20 @@ await api.presets();
 assert.equal(told, 2);
 over();
 await wait(0);
+// what fails for the spot before once the page shows another one: RETRY would do it to that one
+Object.assign(server, { refuses: 500, slow: 20 });
+const failed = assert.rejects(api.save('K72'), { status: 500, gone: true });
+Object.assign(server, { open: 'one more', refuses: 0, slow: 0 });
+await api.status();
+over();
+await failed;
+assert.equal(told, 3);
 // an older server names nothing (the page was open before GTOpen was started again with it)
 server.names = false;
 await api.save('K72');
 server.refuses = 409;
 await assert.rejects(api.lock([], { kind: 'freeze' }, 'BB'), { status: 409 });
-assert.equal(told, 2);
+assert.equal(told, 3);
 
 // ----- the page (app.js): parts of it, where what a part names and this test does not is a function that does nothing -----
 const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
@@ -85,8 +93,9 @@ const box = { classList: { contains: () => true, add() {}, toggle() {} }, datase
 const did = [];
 const gone = Object.assign(new Error(MOVED), { status: 409, gone: true });
 const browser = { reset: () => did.push('reset'), reread: () => did.push('read again'), refresh: () => did.push('read'), onScreen: () => true, outdated: () => false, followSolve() {}, setPositions() {} };
+const retry = { hidden: false, classList: { add: what => { retry.hidden = what === 'hidden'; } } };
 const page = {
-  $: () => box, browser, document: { hidden: false }, serverLevel: 99, statusPollEpoch: 5, firstPoll: false, serverKeepsPositions: false,
+  $: id => (id === 'error-retry' ? retry : box), browser, document: { hidden: false }, serverLevel: 99, statusPollEpoch: 5, firstPoll: false, serverKeepsPositions: false,
   labCheckedFor: 'a flop', browseOpener: { target: 0.3 }, solveTarget: 0.3, trustDial: { update() {} }, state: { solved: true, saved: true, polling: null }, serverSays: null,
   api: { detectSpot: async () => { did.push('players'); }, status: async () => page.serverSays, locks: async () => { throw gone; } },
   toast: text => did.push(text), startPolling: () => did.push('status'), solveLeft: () => null, handsBusy: () => '', currentSpotRequest: () => spot,
@@ -103,7 +112,10 @@ const went = () => did.splice(0);
     page.serverSays = says;
     const going = go();
     assert.deepEqual([did[0], page.statusPollEpoch > 5, browser.waiting], ['reset', true, true], 'at once: a status on its way is dropped, and so is a decision');
+    page.lastFailure = { message: 'the disk is full', retry: () => assert.fail('saved the other spot') };
+    retry.hidden = false;
     await going;
+    assert.deepEqual([page.lastFailure, retry.hidden], [{ message: 'the disk is full', retry: null }, true], 'an error stays, without RETRY');
     return went();
   };
   const news = 'Another spot was opened in another window or by a program. Browse shows that one now.';

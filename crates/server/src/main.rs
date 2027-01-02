@@ -1473,10 +1473,15 @@ async fn replace_postflop_beside<T: Send + 'static>(
         multiway_api::drop_session();
         multiway4_api::drop_session();
         // (not before: until here it is still the old one that is read)
-        app.opened.fetch_add(1, Ordering::Relaxed);
+        let none = app.opened.fetch_add(1, Ordering::Relaxed) + 1;
         app.why.forget_aside();
         app.resize.forget();
-        install(&app, old)
+        let done = install(&app, old);
+        // Nothing was open meanwhile, and a big save takes seconds to read: who
+        // asked then has to hear of the new one too. (A two-player one has its
+        // own name already, `install_session`.)
+        let _ = (app.opened).compare_exchange(none, none + 1, Ordering::Relaxed, Ordering::Relaxed);
+        done
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?

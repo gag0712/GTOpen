@@ -973,7 +973,7 @@ let lastFailure = null;
 
 function reportError(e, retry = null, prefix = '') {
   const err = normalizeError(e);
-  if (err.gone) retry = null; // another spot is open now: SAVE again would write that one
+  if (err.gone) retry = null; // another spot is open now: SAVE once more would write that one
   lastFailure = { message: prefix ? `${prefix} · ${err.message}` : err.message, retry };
   $('error-text').textContent = lastFailure.message;
   $('error-retry').classList.toggle('hidden', !retry);
@@ -1736,6 +1736,7 @@ onOpenedElsewhere(async () => {
     state.solved = st.iteration > 0 && (st.state === 'done' || st.state === 'stopped'); // no news of this page's
     toast('Another spot was opened in another window or by a program. Browse shows that one now.');
   }
+  if (lastFailure) { lastFailure.retry = null; $('error-retry').classList.add('hidden'); } // from here on it would do that to the new one
   startPolling();
 });
 

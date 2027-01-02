@@ -372,7 +372,8 @@ another spot while the page shows the one before. `node tools/test_two_windows.m
   takes the page over: Browse starts over, the page says so, and SETUP stays as it
   is. Until that is done requests keep the old name, so that what was pressed for
   the old spot is refused. Such an error has `gone`: no RETRY, and a decision
-  that is refused is read again instead of reported.
+  that is refused is read again instead of reported. An error that was on the page
+  before keeps its words and loses RETRY, which would do the same to the new spot.
 - A spot the page opens itself goes through `openSpot`, or it would count as
   another window's. BUILD and LOAD are refused as well when the page did not know
   of the spot they would close: its questions were about the old one.
